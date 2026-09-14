@@ -56,12 +56,19 @@ go.work.sum
 # inside the component tree.
 **/manifests/.tmp.*
 
-# Temporary render/package working directories created by scripts/publish and
-# scripts/apply-projects under the holos module root (holos render platform
-# writes relative to that root).  The EXIT trap removes them, but a SIGKILL
-# bypasses traps and could strand one.
+# Temporary render/package working directories created by scripts/render,
+# scripts/publish, scripts/apply-projects and
+# scripts/apply-holos-quay-organization under the holos module root (holos
+# render platform writes relative to that root).  The EXIT trap removes them,
+# but a SIGKILL bypasses traps and could strand one.  Keep this list in step
+# with the scripts: a stranded directory that is NOT ignored makes
+# scripts/check-holos-clean fail for a reason that has nothing to do with
+# uncommitted work.  `holos/.render.*` also covers the `.old` backup
+# scripts/render renames the previous deploy tree to during its swap.
+holos/.render.*
 holos/.publish.*
 holos/.apply-projects.*
+holos/.apply-holos-quay-org.*
 
 # Local build artifact produced by `make config-build` (scripts/publish-config
 # --build): the gzipped tarball of the rendered holos/deploy/ tree.  It is a
