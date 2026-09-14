@@ -1,4 +1,4 @@
-module github.com/holos-run/holos-substrate
+module github.com/holos-run/aavis-ops
 
 go 1.25.0
 

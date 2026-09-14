@@ -1,5 +1,102 @@
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Code coverage profiles and other test artifacts
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Compiled binary output (the controller-build / authenticator-build targets
+# and the pinned kubebuilder tools write under bin/).
+/bin/
+
+# Root-level service binaries from an ad-hoc `go build` (the Makefile targets
+# write to bin/; a stray `go build ./cmd/<svc>` defaults the output here).
+/holos-controller
+/holos-authenticator
+
+# Go dependency directory.  Anchored to the repo root: Go vendoring only
+# creates vendor/ at the module root, and component-level vendor/ trees under
+# holos/components/ are committed Helm chart caches that must stay visible
+# (see holos/docs/component-guidelines.md).
+/vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+
+# Editor/IDE.  No trailing slash on .idea / .vscode: the pre-reset rule set
+# wrote them as directory-only patterns, which is what a real IDE creates, but
+# an agent worktree can leave a zero-byte FILE of the same name that a
+# directory-only rule does not match.  Neither editor ever creates a file by
+# these names, so matching both forms costs nothing and closes that gap.
+.idea
+.vscode
+.codex
+# NOT a blanket .claude/ (which the pre-reset rule set had): aavis-ops
+# deliberately narrowed it so committed agent configuration under .claude/ is
+# visible to git.  The two machine-local subdirectories are ignored below.
+
+# In-progress download directories created by read-thru-cache scripts.  The
+# EXIT trap removes them, but a SIGKILL bypasses traps and could strand one
+# inside the component tree.
+**/manifests/.tmp.*
+
+# Temporary render/package working directories created by scripts/publish and
+# scripts/apply-projects under the holos module root (holos render platform
+# writes relative to that root).  The EXIT trap removes them, but a SIGKILL
+# bypasses traps and could strand one.
+holos/.publish.*
+holos/.apply-projects.*
+
+# Local build artifact produced by `make config-build` (scripts/publish-config
+# --build): the gzipped tarball of the rendered holos/deploy/ tree.  It is a
+# build output pushed by `make config-push`, never committed.
+holos/deploy.tar.gz
+
+# Holos files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+node_modules/
+tmp/
+
+# ---------------------------------------------------------------------------
+# aavis-ops additions.
+#
+# Everything above is the rule set this repository carried before its `main`
+# was reset onto holos-substrate's; the reset left a 4-line .gitignore behind
+# and it is restored here verbatim.  Note that /vendor/ and /bin/ are ANCHORED
+# to the repository root on purpose: the 526 committed Helm chart caches under
+# holos/components/**/vendor/ must stay visible (see
+# holos/docs/component-guidelines.md).
+# ---------------------------------------------------------------------------
+
 # Claude Code scratch
 .claude/.cc-writes/
+
+# Claude Code worktrees: machine-local checkouts of this same repository, never
+# committed.  Not part of the pre-reset rule set; added because `git add -A`
+# from the repository root would otherwise stage a nested working copy.
+.claude/worktrees/
 
 # Agent scratch, never committed
 .scratch/
