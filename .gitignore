@@ -57,8 +57,9 @@ go.work.sum
 **/manifests/.tmp.*
 
 # Temporary render/package working directories created by scripts/render,
-# scripts/publish, scripts/apply-projects and
-# scripts/apply-holos-quay-organization under the holos module root (holos
+# scripts/publish, scripts/apply-projects,
+# scripts/apply-holos-quay-organization and
+# scripts/apply-holos-authenticator under the holos module root (holos
 # render platform writes relative to that root).  The EXIT trap removes them,
 # but a SIGKILL bypasses traps and could strand one.  Keep this list in step
 # with the scripts: a stranded directory that is NOT ignored makes
@@ -69,6 +70,15 @@ holos/.render.*
 holos/.publish.*
 holos/.apply-projects.*
 holos/.apply-holos-quay-org.*
+holos/.apply-holos-authenticator.*
+
+# The kubeconfig scripts/kubeconfig-owner writes, at its default path in the
+# repository root.  It embeds no long-lived credential — the exec stanza hands
+# the login off to kubelogin — but it names the cluster, the issuer and the
+# client, and it is one `git add -A` away from being committed.  Ignore it so
+# that cannot happen by accident.  Pass an explicit path argument to write it
+# somewhere else.
+/holos-owner.kubeconfig
 
 # Local build artifact produced by `make config-build` (scripts/publish-config
 # --build): the gzipped tarball of the rendered holos/deploy/ tree.  It is a
