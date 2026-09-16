@@ -9,10 +9,16 @@
 # the authenticator.holos.run API group, generating the Backend CRD and the
 # authenticator's OWN RBAC role (holos-authenticator-role).
 
-# Container image coordinates for the authenticator. Defaults target the local
-# k3d in-cluster registry so a pushed image is pullable by the cluster (mirrors
-# the CONTROLLER_IMAGE_* defaults in Makefile.controller).
-AUTHENTICATOR_IMAGE_REPO ?= quay.holos.internal/holos/holos-authenticator
+# Container image coordinates for the authenticator. The default repository is
+# the GHCR container package this repository publishes, mirroring the
+# CONTROLLER_IMAGE_* defaults in Makefile.controller: the in-cluster Quay does
+# not host the platform's own manager images. `make authenticator-docker-push`
+# and `make authenticator-docker-buildx` push to ghcr.io and need a
+# `docker login ghcr.io` with write on the package. `make
+# authenticator-docker-build` builds ghcr.io/holos-run/holos-authenticator:dev
+# into the local docker image store, which is the image
+# scripts/apply-holos-authenticator --local-image side-loads into the k3d nodes.
+AUTHENTICATOR_IMAGE_REPO ?= ghcr.io/holos-run/holos-authenticator
 AUTHENTICATOR_IMAGE_TAG  ?= dev
 AUTHENTICATOR_IMAGE      ?= $(AUTHENTICATOR_IMAGE_REPO):$(AUTHENTICATOR_IMAGE_TAG)
 AUTHENTICATOR_PLATFORM   ?= linux/arm64

@@ -8,7 +8,13 @@ resources:
   - manager.yaml
   - metrics_service.yaml
   - grpc_service.yaml
+# The image transformer is the DEVELOPMENT default for `make
+# authenticator-deploy`: the :dev tag a local `make authenticator-docker-push`
+# produces in the GHCR package this repository publishes. The in-cluster Quay
+# does not host the authenticator's own image. The platform deploys the
+# authenticator from the rendered holos-authenticator component instead, whose
+# IMAGE binding carries the digest-pinned bootstrap reference.
 images:
   - name: authenticator
-    newName: quay.holos.internal/holos/holos-authenticator
+    newName: ghcr.io/holos-run/holos-authenticator
     newTag: dev
