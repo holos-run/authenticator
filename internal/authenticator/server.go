@@ -6,7 +6,10 @@
 // other reverse proxy in the path.
 //
 // The ext_authz Check (HOL-1388) routes each request to a Backend by Host,
-// validates the caller's OIDC bearer token, and on success returns an OK response
+// validates the caller's OIDC bearer token, maps its claims to groups (then drops
+// any group the Backend's spec.groupMapping.anyOf / noneOf filter does not
+// forward, logging the drop at Info — the request proceeds with the kept groups),
+// and on success returns an OK response
 // that sets Kubernetes impersonation headers (Impersonate-User, plus a single
 // separator-joined groups header — by default X-Impersonate-Groups joined on
 // vertical pipes, the name configurable via --impersonate-groups-header and the
@@ -472,10 +475,18 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 		// SELF mode: impersonate the actor's own derived identity. Inbound
 		// Impersonate-Extra-* headers were rejected in step 2, and
 		// spec.impersonation.extra is intentionally delegated-mode-only.
+		s.logDroppedGroups(host, identity, "self")
 		s.log.V(1).Info("allowing request (self mode)",
-			"host", host, "user", identity.Username, "groups", len(identity.Groups))
+			"host", host, "user", identity.Username, "groups", len(identity.Groups), "dropped", len(identity.DroppedGroups))
 		return s.okResponse(identity, sep, impersonatorToken), nil
 	}
+
+	// DELEGATED mode: the filter (spec.groupMapping.anyOf / noneOf) has already
+	// run inside Authenticate, BEFORE the allowlist intersection below, so it
+	// defines the actor's effective groups — a dropped group cannot authorize the
+	// actor. Record the drop here so a "not authorized" denial that follows has
+	// its explanation beside it in the log.
+	s.logDroppedGroups(host, identity, "delegated")
 
 	// DELEGATED mode: an inbound Impersonate-* header asked to impersonate a target.
 	// It is authorized only when the Backend opts into delegated impersonation AND
@@ -586,10 +597,31 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 		"host", host,
 		"actor", identity.Username,
 		"actorGroups", identity.Groups,
+		"dropped", len(identity.DroppedGroups),
 		"target", target,
 		"passthroughGroups", passthroughGroups,
 		"targetUIDSupplied", targetUIDSupplied)
 	return s.delegatedResponse(identity, headers, passthroughGroups, sep, impersonatorToken), nil
+}
+
+// logDroppedGroups records, at Info level, the mapped groups the backend's
+// GroupFilter (spec.groupMapping.anyOf / noneOf) removed from identity before
+// the request continued. Drop-not-deny means the request proceeds with the kept
+// groups, so this line is the only place an operator can find "why is my access
+// missing": it names the host, the user, the dropped groups, and the mode. It is
+// the same Info level the delegated-mode allow/deny audit lines use, and it is a
+// no-op when nothing was dropped (the common case, so the normal path pays only
+// a length check). mode is "self" or "delegated".
+func (s *CheckServer) logDroppedGroups(host string, identity *Identity, mode string) {
+	if len(identity.DroppedGroups) == 0 {
+		return
+	}
+	s.log.Info("dropped mapped groups not permitted by the backend's group filter",
+		"host", host,
+		"user", identity.Username,
+		"mode", mode,
+		"droppedGroups", identity.DroppedGroups,
+		"groups", identity.Groups)
 }
 
 // firstInboundImpersonationExtraHeader returns the first inbound

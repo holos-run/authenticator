@@ -15,10 +15,17 @@ type Identity struct {
 	// (spec.oidc.usernameClaim, default "sub") and prefixed with the configured
 	// username prefix (spec.oidc.usernamePrefix) when one is set.
 	Username string
-	// Groups are the Kubernetes groups, produced by evaluating the backend's
-	// compiled group-mapping CEL expression over the validated claims. It may be
-	// empty (the user is in no extra groups).
+	// Groups are the Kubernetes groups the proxy impersonates: the result of
+	// evaluating the backend's compiled group-mapping CEL expression over the
+	// validated claims, after the backend's GroupFilter (spec.groupMapping.anyOf /
+	// noneOf) has removed any group it does not forward. It may be empty (the user
+	// is in no forwarded groups).
 	Groups []string
+	// DroppedGroups are the mapped groups the backend's GroupFilter removed from
+	// Groups — present in the token's mapping but not forwarded. The Check path
+	// logs them at Info level so an operator can see why an access is missing. It
+	// is nil when no filter is configured or nothing was dropped.
+	DroppedGroups []string
 	// UID is the Kubernetes user UID, read from the configured UID claim
 	// (spec.oidc.uidClaim) when one is set. Empty when no UID claim is configured;
 	// the server emits an Impersonate-Uid header only for a non-empty UID.
@@ -48,6 +55,9 @@ type Authenticator struct {
 	// mapper evaluates the compiled group-mapping CEL expression over the
 	// validated claims.
 	mapper *GroupMapper
+	// filter decides which mapped groups are forwarded (spec.groupMapping.anyOf /
+	// noneOf), applied to the mapper's output. Nil forwards every mapped group.
+	filter *GroupFilter
 	// usernameClaim is the token claim the username is read from.
 	usernameClaim string
 	// usernamePrefix is prepended to the username read from usernameClaim before it
@@ -68,18 +78,22 @@ type Authenticator struct {
 
 // NewAuthenticator constructs an Authenticator from a verifier, a compiled group
 // mapper, the username claim, the username prefix, the UID claim, the oidc.extra
-// claim mappings, and the impersonation.extra claim mappings. usernameClaim
-// defaults to "sub" when empty, matching the OIDC convention and the Backend CRD
-// default. usernamePrefix is prepended to the resolved username; an empty prefix
-// prepends nothing. An empty uidClaim or nil extra/impersonation extra emits no UID / no
-// extra / no impersonation extra fields (the backward-compatible default).
-func NewAuthenticator(verifier TokenVerifier, mapper *GroupMapper, usernameClaim, usernamePrefix, uidClaim string, extra, impersonationExtra []authenticatorv1alpha1.ExtraMapping) *Authenticator {
+// claim mappings, the impersonation.extra claim mappings, and the group filter.
+// usernameClaim defaults to "sub" when empty, matching the OIDC convention and
+// the Backend CRD default. usernamePrefix is prepended to the resolved username;
+// an empty prefix prepends nothing. An empty uidClaim or nil extra/impersonation
+// extra emits no UID / no extra / no impersonation extra fields (the
+// backward-compatible default). A nil filter forwards every mapped group (the
+// backward-compatible default); a non-nil one partitions the mapped groups into
+// Identity.Groups and Identity.DroppedGroups.
+func NewAuthenticator(verifier TokenVerifier, mapper *GroupMapper, usernameClaim, usernamePrefix, uidClaim string, extra, impersonationExtra []authenticatorv1alpha1.ExtraMapping, filter *GroupFilter) *Authenticator {
 	if usernameClaim == "" {
 		usernameClaim = "sub"
 	}
 	return &Authenticator{
 		verifier:           verifier,
 		mapper:             mapper,
+		filter:             filter,
 		usernameClaim:      usernameClaim,
 		usernamePrefix:     usernamePrefix,
 		uidClaim:           uidClaim,
@@ -91,8 +105,11 @@ func NewAuthenticator(verifier TokenVerifier, mapper *GroupMapper, usernameClaim
 // Authenticate validates rawToken and returns the resolved Kubernetes identity.
 // It first verifies the token (a failed signature, wrong audience, expired, or
 // not-yet-valid token returns an error), then reads the username from the
-// configured username claim (prepending the configured username prefix) and maps
-// the claims to groups via the compiled CEL expression.
+// configured username claim (prepending the configured username prefix), maps
+// the claims to groups via the compiled CEL expression, and applies the group
+// filter: the groups it keeps become Identity.Groups and the groups it removes
+// become Identity.DroppedGroups (never an error — a dropped group only reduces
+// what the request may do).
 //
 // A missing or non-string username claim is an error: the proxy cannot
 // impersonate a request without a username. Missing groups, by contrast, are not
@@ -114,7 +131,13 @@ func (a *Authenticator) Authenticate(ctx context.Context, rawToken string) (*Ide
 		return nil, fmt.Errorf("mapping token claims to groups: %w", err)
 	}
 
-	identity := &Identity{Username: a.usernamePrefix + username, Groups: groups, claims: verified.Claims}
+	// Filter the FINAL mapped list — whatever the expression produced, prefix
+	// included — so anyOf/noneOf compose with both the default mapping and a
+	// custom celExpression. The separator guard in the Check path then runs only
+	// on the kept groups.
+	groups, dropped := a.filter.Apply(groups)
+
+	identity := &Identity{Username: a.usernamePrefix + username, Groups: groups, DroppedGroups: dropped, claims: verified.Claims}
 
 	// UID is opt-in. When a UID claim is configured it MUST resolve to a non-empty
 	// string: the operator asked for a stable UID (e.g. sub) for audit, so a token

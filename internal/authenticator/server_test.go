@@ -42,7 +42,7 @@ func newTestAuthenticator(t *testing.T, claims map[string]any, usernameClaim str
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	return NewAuthenticator(&fakeVerifier{claims: claims}, mapper, usernameClaim, "", "", nil, nil)
+	return NewAuthenticator(&fakeVerifier{claims: claims}, mapper, usernameClaim, "", "", nil, nil, nil)
 }
 
 // newFailingAuthenticator builds an Authenticator whose verifier always fails,
@@ -53,7 +53,7 @@ func newFailingAuthenticator(t *testing.T) *Authenticator {
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	return NewAuthenticator(&fakeVerifier{err: fmt.Errorf("token expired")}, mapper, "sub", "", "", nil, nil)
+	return NewAuthenticator(&fakeVerifier{err: fmt.Errorf("token expired")}, mapper, "sub", "", "", nil, nil, nil)
 }
 
 // secretReader returns a non-caching client.Reader backed by the given objects,
@@ -244,7 +244,7 @@ func TestCheckAllowSetsUIDAndExtraHeaders(t *testing.T) {
 		"groups": []any{"dev"},
 	}
 	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "email", "", "sub",
-		[]authenticatorv1alpha1.ExtraMapping{{Key: "email", ValueClaim: "email"}}, nil)
+		[]authenticatorv1alpha1.ExtraMapping{{Key: "email", ValueClaim: "email"}}, nil, nil)
 
 	store := NewStore()
 	store.Set(testNamespace+"/backend", &Entry{
@@ -912,7 +912,7 @@ func newExtraAuthenticator(t *testing.T, claims map[string]any, usernameClaim st
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	return NewAuthenticator(&fakeVerifier{claims: claims}, mapper, usernameClaim, "", "", oidcExtra, impersonationExtra)
+	return NewAuthenticator(&fakeVerifier{claims: claims}, mapper, usernameClaim, "", "", oidcExtra, impersonationExtra, nil)
 }
 
 // resolvedImpersonation builds a *ResolvedImpersonation for the Entry from an
@@ -1943,6 +1943,216 @@ func dialReady(t *testing.T, addr string) (*grpc.ClientConn, error) {
 		if !conn.WaitForStateChange(ctx, s) {
 			_ = conn.Close()
 			return nil, fmt.Errorf("connection not Ready within timeout (last state %v): %w", s, ctx.Err())
+		}
+	}
+}
+
+// TestCheckSelfModeDropsFilteredGroups asserts the drop-not-deny contract of the
+// Backend's group filter (spec.groupMapping.anyOf / noneOf) on the self-mode
+// path: a token carrying a group the filter does not forward still gets an OK
+// response, and the emitted groups header contains ONLY the kept groups — the
+// dropped group appears nowhere in the response. This is the case that motivated
+// the filter: the impersonator's RBAC names groups exactly and the API server
+// requires every forwarded group to be permitted, so without the filter one extra
+// group (a tenant-minted one, say) would have the API server refuse the request.
+func TestCheckSelfModeDropsFilteredGroups(t *testing.T) {
+	const host = "api.example.com"
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	if err != nil {
+		t.Fatalf("NewGroupMapper: %v", err)
+	}
+	claims := map[string]any{
+		"sub":    "bob",
+		"groups": []any{"/authenticated", "/projects/evil/roles/owner", "/platform/kubernetes/cluster-viewers"},
+	}
+	filter := NewGroupFilter([]string{"/authenticated", "/platform/kubernetes/cluster-viewers"}, nil)
+	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", nil, nil, filter)
+
+	store := NewStore()
+	store.Set(testNamespace+"/backend", &Entry{
+		Host:                 host,
+		Authenticator:        auth,
+		GroupFilter:          filter,
+		CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+	})
+	reader := secretReader(t, credentialSecret("creds", "imp"))
+	client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", logr.Discard()))
+
+	resp := mustCheck(t, client, checkRequest(host, map[string]string{"authorization": "Bearer t"}))
+	if got, want := codes.Code(resp.GetStatus().GetCode()), codes.OK; got != want {
+		t.Fatalf("status code = %v, want %v (a dropped group must not deny the request)", got, want)
+	}
+	want := []*corev3.HeaderValueOption{
+		overwriteHeader(headerImpersonateUser, "bob"),
+		overwriteHeader(defaultGroupsHeader, "/authenticated|/platform/kubernetes/cluster-viewers"),
+		overwriteHeader(headerAuthorization, "Bearer imp"),
+	}
+	assertHeaderOptions(t, resp.GetOkResponse().GetHeaders(), want)
+	for _, h := range resp.GetOkResponse().GetHeaders() {
+		if strings.Contains(h.GetHeader().GetValue(), "/projects/evil/roles/owner") {
+			t.Errorf("dropped group leaked into response header %s=%q", h.GetHeader().GetKey(), h.GetHeader().GetValue())
+		}
+	}
+}
+
+// TestCheckSelfModeFilterDropsEverything asserts that a filter which drops every
+// mapped group still allows the request, now with no groups at all (exactly the
+// shape of a token with no groups claim): drop-not-deny holds even at the limit,
+// because Kubernetes RBAC is additive and a groupless request can only do less.
+func TestCheckSelfModeFilterDropsEverything(t *testing.T) {
+	const host = "api.example.com"
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	if err != nil {
+		t.Fatalf("NewGroupMapper: %v", err)
+	}
+	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{"sub": "bob", "groups": []any{"dev"}}}, mapper, "sub", "", "", nil, nil,
+		NewGroupFilter(nil, []string{"dev"}))
+	store := NewStore()
+	store.Set(testNamespace+"/backend", &Entry{
+		Host:                 host,
+		Authenticator:        auth,
+		CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+	})
+	reader := secretReader(t, credentialSecret("creds", "imp"))
+	client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", logr.Discard()))
+
+	resp := mustCheck(t, client, checkRequest(host, map[string]string{"authorization": "Bearer t"}))
+	if got, want := codes.Code(resp.GetStatus().GetCode()), codes.OK; got != want {
+		t.Fatalf("status code = %v, want %v", got, want)
+	}
+	want := []*corev3.HeaderValueOption{
+		overwriteHeader(headerImpersonateUser, "bob"),
+		overwriteHeader(headerAuthorization, "Bearer imp"),
+	}
+	assertHeaderOptions(t, resp.GetOkResponse().GetHeaders(), want)
+}
+
+// TestCheckDelegatedModeFilterRunsBeforeAllowlist asserts the group filter is
+// applied to the ACTOR's mapped groups BEFORE the spec.impersonation.groups
+// intersection: an actor whose only allowlisted group is dropped by the filter is
+// denied delegated impersonation (the filter defines the actor's effective
+// groups), while an actor whose allowlisted group survives the filter is
+// authorized as before.
+func TestCheckDelegatedModeFilterRunsBeforeAllowlist(t *testing.T) {
+	const host = "api.example.com"
+	newEntry := func(filter *GroupFilter) *Entry {
+		mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+		if err != nil {
+			t.Fatalf("NewGroupMapper: %v", err)
+		}
+		auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{
+			"sub": "actor-sub", "groups": []any{"platform-admins", "dev"},
+		}}, mapper, "sub", "", "", nil, nil, filter)
+		return &Entry{
+			Host:                 host,
+			Authenticator:        auth,
+			GroupFilter:          filter,
+			CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+			Impersonation:        resolvedImpersonation([]string{"platform-admins"}, nil),
+		}
+	}
+	tests := []struct {
+		name     string
+		filter   *GroupFilter
+		wantCode codes.Code
+	}{
+		{name: "allowlisted group dropped by noneOf denies", filter: NewGroupFilter(nil, []string{"platform-admins"}), wantCode: codes.PermissionDenied},
+		{name: "allowlisted group absent from anyOf denies", filter: NewGroupFilter([]string{"dev"}, nil), wantCode: codes.PermissionDenied},
+		{name: "allowlisted group kept by anyOf authorizes", filter: NewGroupFilter([]string{"platform-admins"}, nil), wantCode: codes.OK},
+		{name: "no filter authorizes", filter: nil, wantCode: codes.OK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewStore()
+			store.Set(testNamespace+"/backend", newEntry(tc.filter))
+			reader := secretReader(t, credentialSecret("creds", "impersonator-token"))
+			client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", logr.Discard()))
+			resp := mustCheck(t, client, checkRequest(host, map[string]string{
+				"authorization":    "Bearer caller",
+				"impersonate-user": "target-user",
+			}))
+			if got := codes.Code(resp.GetStatus().GetCode()); got != tc.wantCode {
+				t.Fatalf("status code = %v, want %v", got, tc.wantCode)
+			}
+		})
+	}
+}
+
+// TestCheckSelfModeLogsDroppedGroups asserts a self-mode drop is recorded at Info
+// level (not only V(1)) with the fields an operator needs to answer "why is my
+// access missing": the host, the user, the dropped group names, and the groups
+// that were forwarded — and that the V(1) allow line carries the dropped count.
+func TestCheckSelfModeLogsDroppedGroups(t *testing.T) {
+	const host = "api.example.com"
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	if err != nil {
+		t.Fatalf("NewGroupMapper: %v", err)
+	}
+	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{
+		"sub": "bob", "groups": []any{"/authenticated", "/projects/evil/roles/owner", "/projects/p/custodians/viewer"},
+	}}, mapper, "sub", "", "", nil, nil, NewGroupFilter([]string{"/authenticated"}, nil))
+	store := NewStore()
+	store.Set(testNamespace+"/backend", &Entry{
+		Host:                 host,
+		Authenticator:        auth,
+		CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+	})
+	reader := secretReader(t, credentialSecret("creds", "imp"))
+	sink := newCaptureSink(false)
+	client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", logr.New(sink)))
+
+	resp := mustCheck(t, client, checkRequest(host, map[string]string{"authorization": "Bearer caller-token"}))
+	if got, want := codes.Code(resp.GetStatus().GetCode()), codes.OK; got != want {
+		t.Fatalf("status code = %v, want %v", got, want)
+	}
+
+	line := sink.find(t, "dropped mapped groups not permitted by the backend's group filter")
+	if got, want := line.kv["host"], host; got != want {
+		t.Errorf("host = %v, want %v", got, want)
+	}
+	if got, want := line.kv["user"], "bob"; got != want {
+		t.Errorf("user = %v, want %v", got, want)
+	}
+	if got, want := line.kv["mode"], "self"; got != want {
+		t.Errorf("mode = %v, want %v", got, want)
+	}
+	assertStringSliceField(t, line, "droppedGroups", []string{"/projects/evil/roles/owner", "/projects/p/custodians/viewer"})
+	assertStringSliceField(t, line, "groups", []string{"/authenticated"})
+	for _, entry := range sink.snapshot() {
+		for key, value := range entry.kv {
+			if s, ok := value.(string); ok && strings.Contains(s, "caller-token") {
+				t.Errorf("log field %s leaks bearer token: %q", key, s)
+			}
+		}
+	}
+}
+
+// TestCheckSelfModeNoDropNoLog asserts the drop line is not emitted when the
+// filter removes nothing — the common case must not add a log line per request.
+func TestCheckSelfModeNoDropNoLog(t *testing.T) {
+	const host = "api.example.com"
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	if err != nil {
+		t.Fatalf("NewGroupMapper: %v", err)
+	}
+	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{"sub": "bob", "groups": []any{"/authenticated"}}},
+		mapper, "sub", "", "", nil, nil, NewGroupFilter([]string{"/authenticated"}, nil))
+	store := NewStore()
+	store.Set(testNamespace+"/backend", &Entry{
+		Host:                 host,
+		Authenticator:        auth,
+		CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+	})
+	reader := secretReader(t, credentialSecret("creds", "imp"))
+	sink := newCaptureSink(false)
+	client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", logr.New(sink)))
+
+	if resp := mustCheck(t, client, checkRequest(host, map[string]string{"authorization": "Bearer t"})); codes.Code(resp.GetStatus().GetCode()) != codes.OK {
+		t.Fatalf("status code = %v, want OK", codes.Code(resp.GetStatus().GetCode()))
+	}
+	for _, entry := range sink.snapshot() {
+		if strings.Contains(entry.msg, "dropped mapped groups") {
+			t.Errorf("drop line emitted although nothing was dropped: %+v", entry)
 		}
 	}
 }

@@ -29,6 +29,12 @@ type Entry struct {
 	// UsernameClaim is the token claim the username is read from (spec.oidc.usernameClaim).
 	UsernameClaim string
 
+	// GroupFilter is the resolved spec.groupMapping.anyOf / noneOf filter the
+	// Authenticator applies to the mapped groups, recorded here for diagnostics and
+	// tests (the Authenticator holds its own reference and applies it). Nil when the
+	// Backend configures neither list — every mapped group is forwarded.
+	GroupFilter *GroupFilter
+
 	// ServerURL is the upstream Kubernetes API server URL the Check path forwards
 	// authenticated requests to (spec.server.url). Recorded here for the Check
 	// path; this phase does not dial it.

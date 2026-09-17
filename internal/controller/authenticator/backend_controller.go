@@ -94,9 +94,10 @@ func (r *BackendReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return r.reconcileNormal(ctx, logger, backend)
 }
 
-// reconcileNormal compiles the CEL expression, resolves a token verifier (an
-// offline static-JWKS verifier when spec.oidc.jwks is set, else OIDC discovery),
-// builds the Store entry, and marks the Backend Ready.
+// reconcileNormal compiles the CEL expression, validates the spec (server URL,
+// groups separator, group-filter entries, extra keys), resolves a token verifier
+// (an offline static-JWKS verifier when spec.oidc.jwks is set, else OIDC
+// discovery), builds the Store entry, and marks the Backend Ready.
 func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Logger, backend *authenticatorv1alpha1.Backend) (ctrl.Result, error) {
 	key := client.ObjectKeyFromObject(backend).String()
 
@@ -140,6 +141,33 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 		r.Store.DeleteByKey(key)
 		return r.reject(ctx, backend, ReasonInvalidSpec,
 			fmt.Sprintf("invalid spec.groupsHeaderSeparator: %v", err))
+	}
+
+	// Validate the group-filter entries against the (now known-good) separator.
+	// A mapped group containing the active separator or surrounding whitespace is
+	// one the Check path refuses to forward: the firstUnsafeGroup guard denies the
+	// whole request fail-closed (403), because such a group is a smuggling signal.
+	// The filter runs BEFORE that guard, inside Authenticate, so an anyOf/noneOf
+	// entry of that shape is not inert — a noneOf entry would match the group and
+	// drop it, the guard would then see nothing, and a request that today is a
+	// denial would become a logged drop. An entry that can only ever turn a
+	// refusal into a silent drop is an invalid spec (Accepted=False), fixed only by
+	// editing it, so reject without requeue. Empties, lengths, item count and
+	// duplicates are already enforced by the CRD schema.
+	for _, list := range []struct {
+		field   string
+		entries []string
+	}{
+		{"anyOf", backend.Spec.GroupMapping.AnyOf},
+		{"noneOf", backend.Spec.GroupMapping.NoneOf},
+	} {
+		for _, g := range list.entries {
+			if err := authenticator.ValidateFilterGroup(g, groupsSeparator); err != nil {
+				r.Store.DeleteByKey(key)
+				return r.reject(ctx, backend, ReasonInvalidSpec,
+					fmt.Sprintf("invalid spec.groupMapping.%s entry: %v", list.field, err))
+			}
+		}
 	}
 
 	// Validate the extra-mapping keys: each is emitted verbatim as the suffix of an
@@ -247,9 +275,16 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 			Extra:  impersonationExtra,
 		}
 	}
+	// Build the mapped-group filter (spec.groupMapping.anyOf / noneOf). It runs
+	// inside Authenticate on the FINAL mapped list — after the default mapping with
+	// its groupsPrefix, or after a custom celExpression — so it composes with both
+	// and has no mutual exclusion with either. Nil when both lists are empty, which
+	// forwards every mapped group (the backward-compatible default).
+	filter := authenticator.NewGroupFilter(backend.Spec.GroupMapping.AnyOf, backend.Spec.GroupMapping.NoneOf)
 	entry := &authenticator.Entry{
 		Host:                 backend.Spec.Host,
-		Authenticator:        authenticator.NewAuthenticator(verifier, mapper, backend.Spec.OIDC.UsernameClaim, backend.Spec.OIDC.UsernamePrefix, backend.Spec.OIDC.UIDClaim, backend.Spec.OIDC.Extra, impersonationExtra),
+		Authenticator:        authenticator.NewAuthenticator(verifier, mapper, backend.Spec.OIDC.UsernameClaim, backend.Spec.OIDC.UsernamePrefix, backend.Spec.OIDC.UIDClaim, backend.Spec.OIDC.Extra, impersonationExtra, filter),
+		GroupFilter:          filter,
 		UsernameClaim:        backend.Spec.OIDC.UsernameClaim,
 		ServerURL:            backend.Spec.Server.URL,
 		ServerCABundle:       backend.Spec.Server.CABundle,

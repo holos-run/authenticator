@@ -1009,7 +1009,7 @@ func TestAuthenticatorDefaultGroups(t *testing.T) {
 		"sub":    "alice",
 		"groups": []any{"dev", "ops"},
 	}}
-	auth := NewAuthenticator(verifier, mapper, "sub", "", "", nil, nil)
+	auth := NewAuthenticator(verifier, mapper, "sub", "", "", nil, nil, nil)
 
 	id, err := auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
@@ -1034,7 +1034,7 @@ func TestAuthenticatorCustomUsernameClaim(t *testing.T) {
 		"email":  "alice@example.com",
 		"groups": []any{"dev"},
 	}}
-	auth := NewAuthenticator(verifier, mapper, "email", "", "", nil, nil)
+	auth := NewAuthenticator(verifier, mapper, "email", "", "", nil, nil, nil)
 
 	id, err := auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
@@ -1092,7 +1092,7 @@ func TestAuthenticatorUsernamePrefix(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewGroupMapper: %v", err)
 			}
-			auth := NewAuthenticator(&fakeVerifier{claims: tc.claims}, mapper, tc.usernameClaim, tc.prefix, "", nil, nil)
+			auth := NewAuthenticator(&fakeVerifier{claims: tc.claims}, mapper, tc.usernameClaim, tc.prefix, "", nil, nil, nil)
 
 			id, err := auth.Authenticate(context.Background(), "raw-token")
 			if err != nil {
@@ -1118,7 +1118,7 @@ func TestAuthenticatorUsernameAndGroupsPrefixIndependent(t *testing.T) {
 		"sub":    "alice",
 		"groups": []any{"dev", "ops"},
 	}}
-	auth := NewAuthenticator(verifier, mapper, "sub", "oidc:", "", nil, nil)
+	auth := NewAuthenticator(verifier, mapper, "sub", "oidc:", "", nil, nil, nil)
 	id, err := auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1135,7 +1135,7 @@ func TestAuthenticatorUsernameAndGroupsPrefixIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	auth = NewAuthenticator(verifier, prefixedMapper, "sub", "", "", nil, nil)
+	auth = NewAuthenticator(verifier, prefixedMapper, "sub", "", "", nil, nil, nil)
 	id, err = auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1156,7 +1156,7 @@ func TestAuthenticatorMissingUsernameClaim(t *testing.T) {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
 	verifier := &fakeVerifier{claims: map[string]any{"groups": []any{"dev"}}}
-	auth := NewAuthenticator(verifier, mapper, "sub", "", "", nil, nil)
+	auth := NewAuthenticator(verifier, mapper, "sub", "", "", nil, nil, nil)
 
 	if _, err := auth.Authenticate(context.Background(), "raw-token"); err == nil {
 		t.Fatalf("Authenticate with missing username claim = nil error, want rejection")
@@ -1171,7 +1171,7 @@ func TestAuthenticatorMissingGroupsClaimIsEmpty(t *testing.T) {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
 	verifier := &fakeVerifier{claims: map[string]any{"sub": "alice"}}
-	auth := NewAuthenticator(verifier, mapper, "sub", "", "", nil, nil)
+	auth := NewAuthenticator(verifier, mapper, "sub", "", "", nil, nil, nil)
 
 	id, err := auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
@@ -1190,7 +1190,7 @@ func TestAuthenticatorVerifyError(t *testing.T) {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
 	verifier := &fakeVerifier{err: context.DeadlineExceeded}
-	auth := NewAuthenticator(verifier, mapper, "sub", "", "", nil, nil)
+	auth := NewAuthenticator(verifier, mapper, "sub", "", "", nil, nil, nil)
 
 	if _, err := auth.Authenticate(context.Background(), "raw-token"); err == nil {
 		t.Fatalf("Authenticate with a verifier error = nil error, want propagation")
@@ -1208,7 +1208,7 @@ func TestAuthenticatorUIDClaim(t *testing.T) {
 	claims := map[string]any{"sub": "uid-123", "email": "alice@example.com"}
 
 	// UID claim configured: Identity.UID is the sub claim.
-	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "email", "", "sub", nil, nil)
+	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "email", "", "sub", nil, nil, nil)
 	id, err := auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1221,7 +1221,7 @@ func TestAuthenticatorUIDClaim(t *testing.T) {
 	}
 
 	// No UID claim configured: Identity.UID is empty.
-	authNoUID := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "email", "", "", nil, nil)
+	authNoUID := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "email", "", "", nil, nil, nil)
 	idNoUID, err := authNoUID.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1246,7 +1246,7 @@ func TestAuthenticatorUIDClaimMissingDenies(t *testing.T) {
 	}
 	for name, claims := range cases {
 		t.Run(name, func(t *testing.T) {
-			auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "uid", nil, nil)
+			auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "uid", nil, nil, nil)
 			if _, err := auth.Authenticate(context.Background(), "raw-token"); err == nil {
 				t.Fatalf("Authenticate with %s uid claim = nil error, want rejection", name)
 			}
@@ -1273,7 +1273,7 @@ func TestAuthenticatorExtraMappings(t *testing.T) {
 		{Key: "note", ValueClaim: "note"},
 	}
 	claims := map[string]any{"sub": "alice", "email": "alice@example.com", "note": ""}
-	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", extra, nil)
+	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", extra, nil, nil)
 	id, err := auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1289,7 +1289,7 @@ func TestAuthenticatorExtraMappings(t *testing.T) {
 	}
 
 	// No extra configured: Identity.Extra is nil.
-	authNone := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", nil, nil)
+	authNone := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", nil, nil, nil)
 	idNone, err := authNone.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1302,7 +1302,7 @@ func TestAuthenticatorExtraMappings(t *testing.T) {
 	badExtra := []authenticatorv1alpha1.ExtraMapping{{Key: "groups", ValueClaim: "groups"}}
 	authBad := NewAuthenticator(
 		&fakeVerifier{claims: map[string]any{"sub": "alice", "groups": []any{"dev", "ops"}}},
-		mapper, "sub", "", "", badExtra, nil)
+		mapper, "sub", "", "", badExtra, nil, nil)
 	if _, err := authBad.Authenticate(context.Background(), "raw-token"); err == nil {
 		t.Fatalf("Authenticate with a non-string extra claim = nil error, want rejection")
 	}
@@ -1334,7 +1334,7 @@ func TestAuthenticatorImpersonationExtraMappings(t *testing.T) {
 		"actor_email": "bob@example.com",
 		"actor_note":  "",
 	}
-	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", extra, impersonationExtra)
+	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", extra, impersonationExtra, nil)
 	id, err := auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1362,7 +1362,7 @@ func TestAuthenticatorImpersonationExtraMappings(t *testing.T) {
 	}
 
 	// No impersonation extra configured: Identity.ImpersonationExtra is nil.
-	authNone := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", extra, nil)
+	authNone := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", extra, nil, nil)
 	idNone, err := authNone.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -1383,7 +1383,7 @@ func TestAuthenticatorImpersonationExtraMappings(t *testing.T) {
 	badImpersonationExtra := []authenticatorv1alpha1.ExtraMapping{{Key: "actor-groups", ValueClaim: "groups"}}
 	authBad := NewAuthenticator(
 		&fakeVerifier{claims: map[string]any{"sub": "alice", "groups": []any{"dev", "ops"}}},
-		mapper, "sub", "", "", nil, badImpersonationExtra)
+		mapper, "sub", "", "", nil, badImpersonationExtra, nil)
 	idBad, err := authBad.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate with a non-string impersonation extra claim = %v, want self-mode identity unaffected", err)

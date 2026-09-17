@@ -101,10 +101,61 @@ spec:
                 default: {}
                 description: |-
                   GroupMapping configures the optional CEL expression that maps validated
-                  token claims to the Kubernetes groups the authorizer impersonates. When
-                  omitted (the default), the authorizer maps the OIDC groups claim directly —
-                  the claim named by spec.oidc.groupsClaim.
+                  token claims to the Kubernetes groups the authorizer impersonates, and the
+                  optional anyOf/noneOf filters applied to the mapped groups before they are
+                  forwarded. When omitted (the default), the authorizer maps the OIDC groups
+                  claim directly — the claim named by spec.oidc.groupsClaim — and forwards
+                  every mapped group.
                 properties:
+                  anyOf:
+                    description: |-
+                      AnyOf restricts which mapped groups are forwarded to the upstream API
+                      server. When it is non-empty, a group produced by the mapping is forwarded
+                      only if it equals one of these entries exactly; every other mapped group is
+                      dropped from the request and recorded in the authorizer's log. When it is
+                      omitted or empty there is no allowlist and every mapped group is forwarded,
+                      which is the default.
+
+                      The filter runs on the final mapped group list, whatever produced it: the
+                      default mapping (with spec.oidc.groupsPrefix already applied, when one is
+                      set) or a spec.groupMapping.celExpression. It therefore composes with both
+                      and excludes neither. Write each entry in the exact form the group takes
+                      after mapping — with the prefix, if a prefix is configured. Matching is
+                      exact string equality; there is no prefix, wildcard, or subtree form.
+
+                      Use it when the impersonator credential's RBAC names the groups it may
+                      impersonate exactly. The API server requires every forwarded group to be
+                      permitted, so without a filter a user who is a member of one group the
+                      credential may not impersonate is refused entirely, even though their other
+                      groups are permitted. With AnyOf set to the same list the RBAC names, the
+                      extra groups are dropped and the request proceeds with the permitted ones.
+                      Dropping a group can only reduce what a request may do, because Kubernetes
+                      RBAC grants permissions and never denies them.
+
+                      A dropped group is not an error: the request continues with the remaining
+                      groups, and the authorizer logs the dropped names together with the host and
+                      user so an operator can see why an access they expected is missing. An entry
+                      present in both AnyOf and NoneOf is excluded; NoneOf takes precedence.
+
+                      This is unrelated to spec.impersonation.groups, which filters nothing: that
+                      field is the allowlist of actor groups permitted to use delegated
+                      impersonation (the kubectl --as passthrough). When delegated impersonation
+                      is in use, AnyOf and NoneOf are applied to the actor's mapped groups before
+                      that allowlist is consulted, so they define the actor's effective groups.
+
+                      Each entry must be between 1 and 1024 characters; the list holds at most 256
+                      entries and rejects duplicates. The reconciler additionally rejects an entry
+                      that contains the spec.groupsHeaderSeparator character or has leading or
+                      trailing whitespace: a mapped group of that shape is one the authorizer
+                      refuses to forward, denying the request, and a filter entry naming it would
+                      turn that refusal into a silent drop.
+                    items:
+                      maxLength: 1024
+                      minLength: 1
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: set
                   celExpression:
                     description: |-
                       CELExpression is a Common Expression Language expression evaluated against
@@ -122,6 +173,47 @@ spec:
                       spuriously; omit the field to select the default mapping.
                     minLength: 1
                     type: string
+                  noneOf:
+                    description: |-
+                      NoneOf names mapped groups that are never forwarded to the upstream API
+                      server. A group produced by the mapping that equals one of these entries
+                      exactly is dropped from the request and recorded in the authorizer's log.
+                      When it is omitted or empty nothing is excluded, which is the default.
+
+                      Like AnyOf, it runs on the final mapped group list after the default mapping
+                      (with spec.oidc.groupsPrefix applied, when set) or after a
+                      spec.groupMapping.celExpression, composes with both, and matches by exact
+                      string equality only. Write each entry in the exact form the group takes
+                      after mapping. It may be combined with AnyOf: a group is forwarded only if
+                      it passes AnyOf (when AnyOf is set) and is not named here. An entry present
+                      in both lists is excluded; NoneOf takes precedence.
+
+                      Use it to withhold a specific group from every request through this Backend
+                      while still forwarding the rest, for example a group whose membership is
+                      managed outside the platform's review. Dropping a group can only reduce what
+                      a request may do, because Kubernetes RBAC grants permissions and never denies
+                      them. A dropped group is not an error: the request continues with the
+                      remaining groups, and the authorizer logs the dropped names with the host and
+                      user.
+
+                      This is unrelated to spec.impersonation.groups, the allowlist of actor
+                      groups permitted to use delegated impersonation, which filters nothing. When
+                      delegated impersonation is in use, NoneOf is applied to the actor's mapped
+                      groups before that allowlist is consulted.
+
+                      Each entry must be between 1 and 1024 characters; the list holds at most 256
+                      entries and rejects duplicates. The reconciler additionally rejects an entry
+                      that contains the spec.groupsHeaderSeparator character or has leading or
+                      trailing whitespace: a mapped group of that shape is one the authorizer
+                      refuses to forward, denying the request, and a filter entry naming it would
+                      turn that refusal into a silent drop.
+                    items:
+                      maxLength: 1024
+                      minLength: 1
+                      type: string
+                    maxItems: 256
+                    type: array
+                    x-kubernetes-list-type: set
                 type: object
               groupsHeaderSeparator:
                 default: '|'

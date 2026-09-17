@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -1322,5 +1323,212 @@ func TestReconcileNormalizesServiceAccountRefDefaults(t *testing.T) {
 	}
 	if saRef.ExpirationSeconds == nil || *saRef.ExpirationSeconds != 3600 {
 		t.Errorf("entry SA expirationSeconds = %v, want 3600", saRef.ExpirationSeconds)
+	}
+}
+
+// TestReconcileGroupFilterApplied asserts a Backend setting
+// spec.groupMapping.anyOf becomes Ready and that its registered Store entry
+// carries an active GroupFilter which the entry's Authenticator applies: a token
+// carrying an extra group has that group dropped (reported on
+// Identity.DroppedGroups) while the allowlisted groups are kept — the
+// drop-not-deny contract wired end to end from the CR to the runtime identity.
+func TestReconcileGroupFilterApplied(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	discover := func(context.Context, string, string, []byte) (authenticator.TokenVerifier, error) {
+		return claimsVerifier{claims: map[string]any{
+			"sub":    "bob",
+			"groups": []any{"/authenticated", "/projects/evil/roles/owner", "/platform/kubernetes/cluster-viewers"},
+		}}, nil
+	}
+	r, store, _ := newReconciler(discover)
+
+	b := makeBackend(ns, "backend-filter", "api-filter.example.test")
+	b.Spec.GroupMapping.AnyOf = []string{"/authenticated", "/platform/kubernetes/cluster-viewers"}
+	key := createBackend(ctx, t, b)
+
+	if _, err := reconcile(ctx, r, key); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got := getBackend(ctx, t, key)
+	if status := condStatus(got, ConditionReady); status != metav1.ConditionTrue {
+		t.Fatalf("Ready = %q, want True", status)
+	}
+
+	entry, ok := store.Get("api-filter.example.test")
+	if !ok {
+		t.Fatalf("store missing entry for host api-filter.example.test")
+	}
+	if !entry.GroupFilter.Active() {
+		t.Fatalf("entry.GroupFilter is inactive, want the resolved anyOf filter")
+	}
+	id, err := entry.Authenticator.Authenticate(ctx, "raw-token")
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	if want := []string{"/authenticated", "/platform/kubernetes/cluster-viewers"}; !reflect.DeepEqual(id.Groups, want) {
+		t.Errorf("Groups = %v, want %v", id.Groups, want)
+	}
+	if want := []string{"/projects/evil/roles/owner"}; !reflect.DeepEqual(id.DroppedGroups, want) {
+		t.Errorf("DroppedGroups = %v, want %v", id.DroppedGroups, want)
+	}
+}
+
+// TestReconcileNoGroupFilterEntryNil asserts a Backend configuring neither anyOf
+// nor noneOf reconciles Ready with a nil GroupFilter on its entry — every mapped
+// group is forwarded, the backward-compatible default.
+func TestReconcileNoGroupFilterEntryNil(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	r, store, _ := newReconciler(discoverOK)
+	key := createBackend(ctx, t, makeBackend(ns, "backend-nofilter", "api-nofilter.example.test"))
+	if _, err := reconcile(ctx, r, key); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	entry, ok := store.Get("api-nofilter.example.test")
+	if !ok {
+		t.Fatalf("store missing entry")
+	}
+	if entry.GroupFilter != nil {
+		t.Errorf("entry.GroupFilter = %#v, want nil when neither anyOf nor noneOf is set", entry.GroupFilter)
+	}
+}
+
+// TestReconcileInvalidGroupFilterEntryRejects asserts an anyOf/noneOf entry that
+// contains the active groups-header separator or has leading/trailing whitespace
+// is rejected as an invalid spec (Accepted=False, ReasonInvalidSpec, no store
+// entry, no requeue): the Check path refuses to forward a mapped group of that
+// shape (a fail-closed 403), and because the filter runs before that guard a
+// noneOf entry naming it would turn the refusal into a silent drop. The separator
+// case follows the Backend's own spec.groupsHeaderSeparator, not a hardcoded pipe.
+func TestReconcileInvalidGroupFilterEntryRejects(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	tests := []struct {
+		name   string
+		sep    string
+		anyOf  []string
+		noneOf []string
+	}{
+		{name: "anyOf entry with default separator", anyOf: []string{"/authenticated", "dev|ops"}},
+		{name: "noneOf entry with default separator", noneOf: []string{"dev|ops"}},
+		{name: "anyOf entry with custom separator", sep: ",", anyOf: []string{"a,b"}},
+		{name: "anyOf entry with leading whitespace", anyOf: []string{" /authenticated"}},
+		{name: "noneOf entry with trailing whitespace", noneOf: []string{"/authenticated "}},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r, store, _ := newReconciler(discoverOK)
+			b := makeBackend(ns, fmt.Sprintf("backend-badfilter-%d", i), fmt.Sprintf("api-badfilter-%d.example.test", i))
+			if tc.sep != "" {
+				b.Spec.GroupsHeaderSeparator = tc.sep
+			}
+			b.Spec.GroupMapping.AnyOf = tc.anyOf
+			b.Spec.GroupMapping.NoneOf = tc.noneOf
+			key := createBackend(ctx, t, b)
+
+			res, err := reconcile(ctx, r, key)
+			if err != nil {
+				t.Fatalf("reconcile returned error for an invalid filter entry (should not requeue): %v", err)
+			}
+			if res.RequeueAfter != 0 {
+				t.Errorf("RequeueAfter = %v, want 0 for a terminal rejection", res.RequeueAfter)
+			}
+			got := getBackend(ctx, t, key)
+			if s := condStatus(got, ConditionAccepted); s != metav1.ConditionFalse {
+				t.Errorf("Accepted = %q, want False", s)
+			}
+			if reason := condReason(got, ConditionReady); reason != ReasonInvalidSpec {
+				t.Errorf("Ready reason = %q, want %q", reason, ReasonInvalidSpec)
+			}
+			if store.Len() != 0 {
+				t.Errorf("store has %d entries, want 0 for a rejected spec", store.Len())
+			}
+		})
+	}
+}
+
+// TestReconcileCommaFilterEntryAcceptedUnderDefaultSeparator asserts a filter
+// entry containing a comma is accepted under the default pipe separator — the
+// LDAP/AD distinguished-name case the pipe default exists for — so the
+// reconcile-time shape check keys on the ACTIVE separator only.
+func TestReconcileCommaFilterEntryAcceptedUnderDefaultSeparator(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	r, _, _ := newReconciler(discoverOK)
+	b := makeBackend(ns, "backend-dn-filter", "api-dn-filter.example.test")
+	b.Spec.GroupMapping.AnyOf = []string{"cn=bob,o=example"}
+	key := createBackend(ctx, t, b)
+	if _, err := reconcile(ctx, r, key); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if status := condStatus(getBackend(ctx, t, key), ConditionReady); status != metav1.ConditionTrue {
+		t.Fatalf("Ready = %q, want True for a comma-bearing entry under the default pipe separator", status)
+	}
+}
+
+// TestBackendGroupFilterCRDBounds asserts the CRD schema on
+// spec.groupMapping.anyOf / noneOf at admission: duplicates are rejected
+// (listType=set), an empty entry is rejected (items MinLength=1), an entry over
+// 1024 characters is rejected (items MaxLength), more than 256 entries are
+// rejected (MaxItems), and a valid list round-trips — with celExpression and with
+// oidc.groupsPrefix, since the filter has no mutual exclusion with either.
+func TestBackendGroupFilterCRDBounds(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	tooMany := make([]string, 257)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("group-%d", i)
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*authenticatorv1alpha1.Backend)
+		wantErr bool
+	}{
+		{name: "anyOf duplicates rejected", mutate: func(b *authenticatorv1alpha1.Backend) { b.Spec.GroupMapping.AnyOf = []string{"a", "a"} }, wantErr: true},
+		{name: "noneOf duplicates rejected", mutate: func(b *authenticatorv1alpha1.Backend) { b.Spec.GroupMapping.NoneOf = []string{"a", "a"} }, wantErr: true},
+		{name: "anyOf empty entry rejected", mutate: func(b *authenticatorv1alpha1.Backend) { b.Spec.GroupMapping.AnyOf = []string{""} }, wantErr: true},
+		{name: "noneOf empty entry rejected", mutate: func(b *authenticatorv1alpha1.Backend) { b.Spec.GroupMapping.NoneOf = []string{""} }, wantErr: true},
+		{name: "anyOf over-long entry rejected", mutate: func(b *authenticatorv1alpha1.Backend) {
+			b.Spec.GroupMapping.AnyOf = []string{strings.Repeat("g", 1025)}
+		}, wantErr: true},
+		{name: "anyOf too many entries rejected", mutate: func(b *authenticatorv1alpha1.Backend) { b.Spec.GroupMapping.AnyOf = tooMany }, wantErr: true},
+		{name: "noneOf too many entries rejected", mutate: func(b *authenticatorv1alpha1.Backend) { b.Spec.GroupMapping.NoneOf = tooMany }, wantErr: true},
+		{name: "valid lists accepted", mutate: func(b *authenticatorv1alpha1.Backend) {
+			b.Spec.GroupMapping.AnyOf = []string{"/authenticated", strings.Repeat("g", 1024)}
+			b.Spec.GroupMapping.NoneOf = []string{"system:masters"}
+		}},
+		{name: "composes with celExpression", mutate: func(b *authenticatorv1alpha1.Backend) {
+			b.Spec.GroupMapping.CELExpression = `claims["groups"]`
+			b.Spec.GroupMapping.AnyOf = []string{"/authenticated"}
+		}},
+		{name: "composes with oidc.groupsPrefix", mutate: func(b *authenticatorv1alpha1.Backend) {
+			b.Spec.OIDC.GroupsPrefix = "oidc:"
+			b.Spec.GroupMapping.NoneOf = []string{"oidc:system:masters"}
+		}},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			b := makeBackend(ns, fmt.Sprintf("backend-filter-crd-%d", i), fmt.Sprintf("api-filter-crd-%d.example.test", i))
+			tc.mutate(b)
+			err := shared.k8sClient.Create(ctx, b)
+			if tc.wantErr && err == nil {
+				t.Fatalf("Create accepted the Backend; want a CRD schema rejection")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Create rejected a valid Backend: %v", err)
+			}
+			if err == nil {
+				got := getBackend(ctx, t, client.ObjectKeyFromObject(b))
+				if !reflect.DeepEqual(got.Spec.GroupMapping.AnyOf, b.Spec.GroupMapping.AnyOf) || !reflect.DeepEqual(got.Spec.GroupMapping.NoneOf, b.Spec.GroupMapping.NoneOf) {
+					t.Errorf("round-trip: anyOf/noneOf = %v/%v, want %v/%v", got.Spec.GroupMapping.AnyOf, got.Spec.GroupMapping.NoneOf, b.Spec.GroupMapping.AnyOf, b.Spec.GroupMapping.NoneOf)
+				}
+			}
+		})
 	}
 }
