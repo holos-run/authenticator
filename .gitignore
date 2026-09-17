@@ -117,6 +117,3 @@ tmp/
 
 # Agent scratch, never committed
 .scratch/
-
-# Claude Code
-.claude/
