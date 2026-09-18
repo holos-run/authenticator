@@ -172,7 +172,7 @@ authenticator-docker-push: ## Build for $(AUTHENTICATOR_PLATFORM) and push $(AUT
 	docker buildx build --platform $(AUTHENTICATOR_PLATFORM) $(call oci-build-args,AUTHENTICATOR) -f Dockerfile.authenticator -t $(AUTHENTICATOR_IMAGE) --push .
 
 # Multi-arch authenticator image index. Mirrors controller-docker-buildx and
-# reuses the same shared $(BUILDX_BUILDER), since both services produce identical
+# reuses the same shared $(BUILDX_BUILDER), since both managers produce identical
 # cross-compiled output from one docker-container builder. No QEMU is required —
 # Dockerfile.authenticator pins the builder stage to $BUILDPLATFORM and
 # cross-compiles via the Go toolchain.
