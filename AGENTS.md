@@ -15,7 +15,8 @@ the reconciler. Read the one for the directory you change.
   comments are the `kubectl explain` text and the CRD descriptions.
 - `cmd/holos-authenticator`: the manager, which runs the Backend reconciler and
   the ext_authz gRPC server. `cmd/release`: the release program the Release
-  workflow runs.
+  workflow runs. `.github/release-signers`: the public keys a release tag
+  may be signed by.
 - `internal/authenticator`: the ext_authz Check path, OIDC validation, the CEL
   group mapping and filter, credential resolution, the TokenRequest token
   manager, and the host-keyed Store the reconciler fills.
@@ -44,6 +45,10 @@ the reconciler. Read the one for the directory you change.
   a comment, every workflow starts from `permissions: {}`, and every checkout
   sets `persist-credentials: false`. Workflow behaviour belongs in a Go program,
   not in YAML.
-- Releases are tags `vX.Y.Z` made only by the Release workflow; never push a
-  release tag by hand.
+- A release is a signed, annotated tag `vX.Y.Z` a maintainer pushes on the head
+  of `main`, then the Release workflow dispatched with that version; the
+  workflow verifies the tag and never creates one. It accepts only a signature
+  by a key in `.github/release-signers/<long key ID>.asc`. Never move, delete
+  or re-push a release tag, and never commit a private key, not even a test
+  one: the tests generate theirs.
 - Commit with `git commit -s`: every commit needs a DCO sign-off.

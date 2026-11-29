@@ -87,11 +87,48 @@ generated CRD or RBAC is not current.
 
 ## Release
 
-A release is the dispatch-only **Release** workflow, given a version
-`vX.Y.Z`. Its logic is `cmd/release`: it refuses a version that is not
-`vX.Y.Z` or whose tag exists, builds and pushes the multi-arch image, pushes
-the tag on the dispatched commit, and the workflow then attests the image's
-digest. See `.github/workflows/release.yaml`.
+A maintainer tags the release, then the dispatch-only **Release** workflow
+publishes it. The tag goes on the head of `main`, the commit the workflow is
+dispatched at:
+
+```sh
+git fetch origin
+git tag -s vX.Y.Z -m vX.Y.Z origin/main
+git push origin vX.Y.Z
+gh workflow run release.yaml --repo holos-run/authenticator --ref main -f version=vX.Y.Z
+```
+
+The workflow's logic is `cmd/release`. It refuses a version that is not
+`vX.Y.Z` and a run from any ref but `main`. It fetches the tag and refuses it
+unless it is an annotated tag named `vX.Y.Z` pointing at the dispatched commit,
+with an OpenPGP signature that `git verify-tag` checks against a temporary
+keyring holding only the keys in `.github/release-signers`; the good
+signature's primary-key fingerprint must be one of them. It refuses a version
+whose image is already published, builds and pushes the multi-arch image, and
+the workflow then attests the image's digest. The workflow reads the
+repository and never writes to it. See `.github/workflows/release.yaml`.
+
+If `main` moved after you tagged, the dispatched commit is not the tagged one
+and the release is refused; since a release tag cannot be moved, release the
+next version on the new head instead.
+
+To add a release signer, open a pull request adding the public key, exported
+with `gpg --armor --export <fingerprint>`, as
+`.github/release-signers/<long key ID>.asc`; the file holds one primary key
+and is named for its last 16 hex digits.
+
+### Repository protection
+
+The repository carries two rulesets:
+
+- `main` takes changes only through pull requests, with the CI workflow's `Go`
+  check passing.
+- Tags `v*` can be created only by maintainers (repository admins), and can
+  never be updated or deleted, by anyone. A released version always names the
+  commit it was built from.
+
+Releases up to v0.22.0 had lightweight, unsigned tags pushed by the workflow;
+from the next release every tag is signed.
 
 ## Contributing
 

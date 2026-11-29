@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,19 +38,24 @@ type result struct {
 	Version   string    `json:"version"`
 	Commit    string    `json:"commit"`
 	Tag       string    `json:"tag,omitempty"`
+	TagObject string    `json:"tagObject,omitempty"`
+	Signer    string    `json:"signer,omitempty"`
 	Platforms []string  `json:"platforms"`
 	Subjects  []subject `json:"subjects"`
 }
 
-// executor runs git and docker with their output on stderr, so stdout carries
-// only the result.
+// executor runs git, gpg and docker with their output on stderr, so stdout
+// carries only the result.
 type executor struct {
 	stderr io.Writer
+	// dir is the directory commands run in; empty is the working directory.
+	dir string
 }
 
 func (x *executor) command(ctx context.Context, env []string, stdout io.Writer, name string, args ...string) *exec.Cmd {
 	logf(x.stderr, "+ %s %s", name, strings.Join(args, " "))
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = x.dir
 	if env != nil {
 		cmd.Env = append(os.Environ(), env...)
 	}
@@ -74,8 +78,20 @@ func (x *executor) output(ctx context.Context, name string, args ...string) ([]b
 	return out.Bytes(), nil
 }
 
-func release(ctx context.Context, x *executor, o *options, token string) (*result, error) {
-	for _, tool := range []string{"git", "docker"} {
+// capture runs a command and returns its stdout and stderr, copying stderr to
+// the log as well.
+func (x *executor) capture(ctx context.Context, env []string, name string, args ...string) (stdout, stderr []byte, err error) {
+	var out, errOut bytes.Buffer
+	cmd := x.command(ctx, env, &out, name, args...)
+	cmd.Stderr = io.MultiWriter(&errOut, x.stderr)
+	if err := cmd.Run(); err != nil {
+		return out.Bytes(), errOut.Bytes(), fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return out.Bytes(), errOut.Bytes(), nil
+}
+
+func release(ctx context.Context, x *executor, o *options) (*result, error) {
+	for _, tool := range []string{"git", "gpg", "docker"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			return nil, fmt.Errorf("%s is not installed: %w", tool, err)
 		}
@@ -98,14 +114,17 @@ func release(ctx context.Context, x *executor, o *options, token string) (*resul
 		return nil, fmt.Errorf("the working tree has uncommitted changes:\n%s", status)
 	}
 
+	var tag *tagInfo
 	if !o.skipTag {
-		ls, err := x.output(ctx, "git", "ls-remote", "--tags", o.remote, "refs/tags/"+o.version)
-		if err != nil {
+		if tag, err = checkReleaseTag(ctx, x, o.remote, o.version, commit, o.signers); err != nil {
 			return nil, err
 		}
-		if remoteHasTag(ls, o.version) {
-			return nil, fmt.Errorf("tag %s already exists on %s; a version is released once", o.version, o.remote)
-		}
+		logf(x.stderr, "tag %s (%s) on %s is signed by release signer %s", tag.Name, tag.Object, tag.Commit, tag.Signer)
+	}
+
+	ref := o.image + ":" + o.version
+	if err := checkUnpublished(ctx, x, ref); err != nil {
+		return nil, err
 	}
 
 	logf(x.stderr, "releasing %s at %s", o.version, commit)
@@ -113,7 +132,6 @@ func release(ctx context.Context, x *executor, o *options, token string) (*resul
 	if err != nil {
 		return nil, err
 	}
-	ref := o.image + ":" + o.version
 	inspect, err := x.output(ctx, "docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}")
 	if err != nil {
 		return nil, err
@@ -132,14 +150,26 @@ func release(ctx context.Context, x *executor, o *options, token string) (*resul
 		Platforms: o.platforms,
 		Subjects:  []subject{{Name: o.image, Digest: digest, Ref: ref + "@" + digest}},
 	}
-	if o.skipTag {
-		return res, nil
+	if tag != nil {
+		res.Tag, res.TagObject, res.Signer = tag.Name, tag.Object, tag.Signer
 	}
-	if err := pushTag(ctx, x, o.remote, commit, o.version, token); err != nil {
-		return nil, fmt.Errorf("the image %s@%s is pushed, but the tag is not: %w", ref, digest, err)
-	}
-	res.Tag = o.version
 	return res, nil
+}
+
+// checkUnpublished refuses an image tag the registry already resolves, so a
+// version is published once: the git tag is made before the release and
+// cannot be moved, so it no longer marks a finished one. Only the registry's
+// own not-found passes; any other failure to inspect is an error, not a
+// licence to overwrite.
+func checkUnpublished(ctx context.Context, x *executor, ref string) error {
+	_, stderr, err := x.capture(ctx, nil, "docker", "buildx", "imagetools", "inspect", ref)
+	if err == nil {
+		return fmt.Errorf("%s is already published; a version is released once", ref)
+	}
+	if isNotFound(stderr, ref) {
+		return nil
+	}
+	return fmt.Errorf("checking %s is not yet published: %w", ref, err)
 }
 
 // build pushes the image index and returns the digest buildx reports.
@@ -183,25 +213,6 @@ func build(ctx context.Context, x *executor, o *options, commit string) (string,
 	return metadataDigest(raw, ref)
 }
 
-// pushTag pushes a lightweight tag on commit. The token, when given, reaches
-// git through GIT_CONFIG_* as an extra header for that one command, so it is
-// never on a command line, in the log or in the checkout's config.
-func pushTag(ctx context.Context, x *executor, remote, commit, tag, token string) error {
-	var env []string
-	if token != "" {
-		if !strings.HasPrefix(remote, "https://github.com/") {
-			return fmt.Errorf("refusing to send the token to %s", remote)
-		}
-		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-		env = []string{
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
-			"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic " + basic,
-		}
-	}
-	return x.run(ctx, env, "git", "push", remote, commit+":refs/tags/"+tag)
-}
-
 func report(res *result, out string, stdout io.Writer) error {
 	if len(res.Subjects) == 0 {
 		return errors.New("nothing was published")
@@ -211,7 +222,7 @@ func report(res *result, out string, stdout io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "  %s\n", s.Ref)
 	}
 	if res.Tag != "" {
-		_, _ = fmt.Fprintf(stdout, "  tag %s\n", res.Tag)
+		_, _ = fmt.Fprintf(stdout, "  tag %s signed by %s\n", res.Tag, res.Signer)
 	}
 	if out == "" {
 		return nil

@@ -37,16 +37,11 @@ func checkImage(image string) error {
 	return nil
 }
 
-// remoteHasTag reports whether git ls-remote output for refs/tags/<tag> names
-// the tag, either the tag itself or its peeled ^{} line.
-func remoteHasTag(lsRemote []byte, tag string) bool {
-	want := "refs/tags/" + tag
-	for _, line := range strings.Split(string(lsRemote), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			continue
-		}
-		if ref := strings.TrimSuffix(fields[1], "^{}"); ref == want {
+// isNotFound reports whether docker buildx imagetools inspect failed because
+// the registry has no such tag, which it reports as "ERROR: <ref>: not found".
+func isNotFound(stderr []byte, ref string) bool {
+	for _, line := range strings.Split(string(stderr), "\n") {
+		if strings.TrimSpace(line) == "ERROR: "+ref+": not found" {
 			return true
 		}
 	}

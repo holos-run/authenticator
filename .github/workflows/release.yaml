@@ -1,20 +1,22 @@
 name: Release
 
 # Publishes one holos-authenticator release: the multi-arch image
-# ghcr.io/holos-run/holos-authenticator:<version>, the git tag <version> on the
-# dispatched commit, and a build-provenance attestation for the image. Dispatch
-# only, from main, so every release is a deliberate act that names its version,
-# and a fork pull request cannot start one. The behaviour is in cmd/release;
-# this file sets up the runner and attests the result.
+# ghcr.io/holos-run/holos-authenticator:<version> and a build-provenance
+# attestation for it, built from the commit a maintainer's signed tag <version>
+# names. The maintainer makes and pushes the tag first; this workflow verifies
+# it and never creates one. Dispatch only, from main, so every release is a
+# deliberate act that names its version, and a fork pull request cannot start
+# one. The behaviour is in cmd/release; this file sets up the runner and
+# attests the result.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: The release version, vX.Y.Z; both the image tag and the git tag
+        description: The release version, vX.Y.Z; the signed tag on main's head, and the image tag
         required: true
         type: string
 
-# Two runs at once would race to push the same tags.
+# Two runs at once would race to push the same image tag.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
@@ -28,9 +30,10 @@ jobs:
     # for a public repository.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # contents pushes the release tag, packages pushes the image.
+    # contents reads the checkout and the release tag, packages pushes the
+    # image. Nothing here writes to the repository.
     permissions:
-      contents: write
+      contents: read
       packages: write
     outputs:
       subjects: ${{ steps.release.outputs.subjects }}
@@ -60,15 +63,17 @@ jobs:
 
       # The input reaches the program through the environment, never the
       # script, and the program refuses anything but vX.Y.Z, a ref other than
-      # main, a commit other than the dispatched one, and a tag that exists.
-      # GITHUB_TOKEN pushes the tag; the program hands it to that one git
-      # command and nothing else. Its stdout goes to the job summary; the
+      # main, a commit other than the dispatched one, and an image tag already
+      # published. It fetches the tag <version> by name, since the checkout is
+      # shallow and has none, and refuses it unless it is annotated, points at
+      # the dispatched commit and verifies, with git verify-tag under an empty
+      # temporary GNUPGHOME, against only the keys in .github/release-signers.
+      # It holds no git credentials. Its stdout goes to the job summary; the
       # JSON's subjects are the attest matrix.
       - name: release
         id: release
         env:
           VERSION: ${{ inputs.version }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           go run ./cmd/release \
             -version "${VERSION}" \
