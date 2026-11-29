@@ -18,8 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	authenticatorv1alpha1 "github.com/holos-run/aavis-ops/api/authenticator/v1alpha1"
-	"github.com/holos-run/aavis-ops/internal/authenticator"
+	authenticatorv1alpha1 "go.holos.run/authenticator/api/authenticator/v1alpha1"
+	"go.holos.run/authenticator/internal/authenticator"
 )
 
 // validJWKS builds a JWKS document carrying a freshly-generated RSA public key,

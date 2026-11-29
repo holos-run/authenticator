@@ -3,7 +3,7 @@ package authenticator
 import (
 	"sync"
 
-	authenticatorv1alpha1 "github.com/holos-run/aavis-ops/api/authenticator/v1alpha1"
+	authenticatorv1alpha1 "go.holos.run/authenticator/api/authenticator/v1alpha1"
 )
 
 // Entry is the resolved, ready-to-serve configuration for a single Backend,

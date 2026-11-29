@@ -14,8 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	authenticatorv1alpha1 "github.com/holos-run/aavis-ops/api/authenticator/v1alpha1"
-	"github.com/holos-run/aavis-ops/internal/authenticator"
+	authenticatorv1alpha1 "go.holos.run/authenticator/api/authenticator/v1alpha1"
+	"go.holos.run/authenticator/internal/authenticator"
 )
 
 // testEnv holds the shared envtest control plane and client each test reuses.

@@ -6,25 +6,16 @@ domain: holos.run
 layout:
 - go.kubebuilder.io/v4
 multigroup: true
-projectName: holos-controller
-repo: github.com/holos-run/aavis-ops
+projectName: holos-authenticator
+repo: go.holos.run/authenticator
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
   domain: holos.run
-  group: quay
-  kind: Organization
-  path: github.com/holos-run/aavis-ops/api/quay/v1alpha1
-  version: v1alpha1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: holos.run
-  group: quay
-  kind: Repository
-  path: github.com/holos-run/aavis-ops/api/quay/v1alpha1
+  group: authenticator
+  kind: Backend
+  path: go.holos.run/authenticator/api/authenticator/v1alpha1
   version: v1alpha1
 version: "3"

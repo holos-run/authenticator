@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	reconcilepkg "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	authenticatorv1alpha1 "github.com/holos-run/aavis-ops/api/authenticator/v1alpha1"
-	"github.com/holos-run/aavis-ops/internal/authenticator"
+	authenticatorv1alpha1 "go.holos.run/authenticator/api/authenticator/v1alpha1"
+	"go.holos.run/authenticator/internal/authenticator"
 )
 
 // BackendReconciler reconciles an authenticator.holos.run Backend: it performs
