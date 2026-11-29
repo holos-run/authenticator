@@ -58,6 +58,7 @@ func TestParseFlags(t *testing.T) {
 		{name: "short commit", args: []string{"-version", "v0.22.0", "-commit", "abc1234"}, wantErr: "full 40-character"},
 		{name: "tagged image", args: []string{"-version", "v0.22.0", "-image", defaultImage + ":latest"}, wantErr: "without a tag"},
 		{name: "no platforms", args: []string{"-version", "v0.22.0", "-platforms", " , "}, wantErr: "-platforms is empty"},
+		{name: "skip tag in a workflow", args: []string{"-version", "v0.22.0", "-ref", "refs/heads/main", "-skip-tag"}, wantErr: "cannot be combined with -ref"},
 		{name: "extra argument", args: []string{"-version", "v0.22.0", "now"}, wantErr: "unexpected argument"},
 	}
 	for _, tt := range tests {
@@ -79,19 +80,48 @@ func TestParseFlags(t *testing.T) {
 	}
 }
 
-func TestRemoteHasTag(t *testing.T) {
-	sha := strings.Repeat("1", 40)
-	if remoteHasTag(nil, "v0.22.0") {
-		t.Error("empty ls-remote output has the tag")
+func TestCheckRemoteTag(t *testing.T) {
+	const remote = "https://example.test/holos-run/authenticator.git"
+	object, commit, other := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	annotated := object + "\trefs/tags/v0.22.0\n" + commit + "\trefs/tags/v0.22.0^{}\n"
+	tests := []struct {
+		name, ls, wantErr string
+	}{
+		{name: "annotated on the commit", ls: annotated},
+		{name: "missing", ls: "", wantErr: "does not exist"},
+		{name: "only similar names", ls: object + "\trefs/tags/v0.22.0-rc\n" + object + "\trefs/tags/xv0.22.0\n", wantErr: "does not exist"},
+		{name: "lightweight", ls: commit + "\trefs/tags/v0.22.0\n", wantErr: "lightweight"},
+		{name: "another commit", ls: object + "\trefs/tags/v0.22.0\n" + other + "\trefs/tags/v0.22.0^{}\n", wantErr: "not the dispatched commit"},
 	}
-	if !remoteHasTag([]byte(sha+"\trefs/tags/v0.22.0\n"), "v0.22.0") {
-		t.Error("a lightweight tag was not found")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkRemoteTag([]byte(tt.ls), remote, "v0.22.0", commit)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkRemoteTag = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("checkRemoteTag = %v, want an error containing %q", err, tt.wantErr)
+			}
+		})
 	}
-	if !remoteHasTag([]byte(sha+"\trefs/tags/v0.22.0^{}\n"), "v0.22.0") {
-		t.Error("a peeled annotated tag was not found")
+}
+
+func TestIsNotFound(t *testing.T) {
+	ref := defaultImage + ":v0.22.0"
+	if !isNotFound([]byte("ERROR: "+ref+": not found\n"), ref) {
+		t.Error("the registry's not-found was not recognized")
 	}
-	if remoteHasTag([]byte(sha+"\trefs/tags/v0.22.0-rc\n"+sha+"\trefs/tags/xv0.22.0\n"), "v0.22.0") {
-		t.Error("a different tag was taken for the release tag")
+	for _, stderr := range []string{
+		"",
+		"ERROR: failed to authorize: 403 Forbidden\n",
+		"ERROR: " + defaultImage + ":v0.23.1: not found\n",
+	} {
+		if isNotFound([]byte(stderr), ref) {
+			t.Errorf("isNotFound(%q) = true, want false", stderr)
+		}
 	}
 }
 
@@ -145,13 +175,5 @@ func TestCheckPushed(t *testing.T) {
 	}
 	if _, err := parseManifest([]byte(`{"digest":"latest"}`)); err == nil {
 		t.Error("parseManifest accepted a manifest without a digest")
-	}
-}
-
-func TestPushTagRefusesToSendTheTokenElsewhere(t *testing.T) {
-	x := &executor{stderr: io.Discard}
-	err := pushTag(t.Context(), x, "https://example.test/holos-run/authenticator.git", strings.Repeat("a", 40), "v0.22.0", "token")
-	if err == nil || !strings.Contains(err.Error(), "refusing to send the token") {
-		t.Fatalf("pushTag = %v, want a refusal", err)
 	}
 }
