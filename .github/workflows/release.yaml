@@ -1,0 +1,127 @@
+name: Release
+
+# Publishes one holos-authenticator release: the multi-arch image
+# ghcr.io/holos-run/holos-authenticator:<version>, the git tag <version> on the
+# dispatched commit, and a build-provenance attestation for the image. Dispatch
+# only, from main, so every release is a deliberate act that names its version,
+# and a fork pull request cannot start one. The behaviour is in cmd/release;
+# this file sets up the runner and attests the result.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release version, vX.Y.Z; both the image tag and the git tag
+        required: true
+        type: string
+
+# Two runs at once would race to push the same tags.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    # The destination is public, so the build runs on a hosted runner, free
+    # for a public repository.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # contents pushes the release tag, packages pushes the image.
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      subjects: ${{ steps.release.outputs.subjects }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Dockerfile.authenticator cross-compiles on the build platform, so no
+      # emulation is needed; a docker-container builder pushes the
+      # multi-platform index. BuildKit is pinned as the distro pins it.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # The job token, no stored secret.
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The input reaches the program through the environment, never the
+      # script, and the program refuses anything but vX.Y.Z, a ref other than
+      # main, a commit other than the dispatched one, and a tag that exists.
+      # GITHUB_TOKEN pushes the tag; the program hands it to that one git
+      # command and nothing else. Its stdout goes to the job summary; the
+      # JSON's subjects are the attest matrix.
+      - name: release
+        id: release
+        env:
+          VERSION: ${{ inputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          go run ./cmd/release \
+            -version "${VERSION}" \
+            -ref "${GITHUB_REF}" \
+            -commit "${GITHUB_SHA}" \
+            -remote "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+            -out "${RUNNER_TEMP}/release.json" > "${RUNNER_TEMP}/release.txt"
+          cat "${RUNNER_TEMP}/release.txt"
+          { echo '```'; cat "${RUNNER_TEMP}/release.txt"; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+          # An assignment fails the step when jq fails; an echo would not.
+          subjects="$(jq -ce .subjects "${RUNNER_TEMP}/release.json")"
+          echo "subjects=${subjects}" >> "${GITHUB_OUTPUT}"
+
+  attest:
+    name: Attest ${{ matrix.name }}
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # id-token signs the provenance through Sigstore, attestations stores it
+    # with GitHub, packages pushes it to the registry beside the subject, and
+    # artifact-metadata records where the subject is stored, which the action
+    # does by default for a subject it pushes to a registry.
+    permissions:
+      id-token: write
+      attestations: write
+      packages: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.release.outputs.subjects) }}
+    # A job's if cannot read the matrix, so each step checks the subject is
+    # the one package this workflow publishes, and any other subject fails the
+    # job rather than being attested.
+    steps:
+      - name: subject other than ghcr.io/holos-run/holos-authenticator
+        if: ${{ matrix.name != 'ghcr.io/holos-run/holos-authenticator' }}
+        env:
+          SUBJECT: ${{ matrix.name }}
+        run: |
+          echo "::error::refusing to attest ${SUBJECT}"
+          exit 1
+
+      - if: ${{ matrix.name == 'ghcr.io/holos-run/holos-authenticator' }}
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - if: ${{ matrix.name == 'ghcr.io/holos-run/holos-authenticator' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.digest }}
+          push-to-registry: true

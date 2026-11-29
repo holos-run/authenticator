@@ -12,7 +12,7 @@ FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.11@sha256:6e59e17a2
 ARG TARGETOS
 ARG TARGETARCH
 # VERSION is stamped into the binary, which logs it once at manager startup.
-# The build context excludes .git, so `make docker-build` passes
+# The build context excludes .git, so `make docker-build` and cmd/release pass
 # it as --build-arg VERSION=...; it defaults to "dev" otherwise.
 ARG VERSION=dev
 
@@ -41,8 +41,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 # OCI image metadata. These labels stamp each per-platform image config; the
 # multi-arch index gets the same values as buildx annotations, which is what
-# ghcr.io shows for a multi-arch package. The Makefile passes them; they
-# default empty.
+# ghcr.io shows for a multi-arch package. The Makefile and cmd/release pass
+# them; they default empty.
 ARG VERSION=dev
 ARG IMAGE_TITLE=
 ARG IMAGE_DESCRIPTION=
