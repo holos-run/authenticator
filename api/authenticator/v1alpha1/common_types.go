@@ -7,7 +7,7 @@ package v1alpha1
 // standardized here, once, and each field's godoc refers back to this block
 // rather than re-describing the format — so the convention is re-used across
 // fields and (future) Kinds. It mirrors the identical CABundle convention in the
-// quay.holos.run API group (ADR-19).
+// quay.holos.run API group.
 //
 // CABundle is a PEM-encoded set of x509 CA certificates the authorizer trusts in
 // addition to its system store when establishing TLS to the referent endpoint
@@ -48,9 +48,8 @@ const DefaultImpersonatorServiceAccountName = "holos-authenticator-impersonator"
 //
 // This is the resource's only authentication dependency: the Backend reaches the
 // upstream API server solely through the credential this Secret holds, never by
-// importing a Kubernetes client type into the API group. Per the Runtime Secret
-// Handling guardrail, the Secret's material is created at runtime and never
-// committed.
+// importing a Kubernetes client type into the API group. The Secret's material
+// is created at runtime and never committed.
 type SecretReference struct {
 	// Name of the Secret holding the backend's privileged credential. When
 	// omitted it defaults to holos-authenticator-backend-creds, resolved in the
@@ -80,15 +79,9 @@ type SecretReference struct {
 // Like the credential Secret, the ServiceAccount is resolved in the authorizer's
 // **own namespace**, never the Backend's namespace — the reference names only the
 // ServiceAccount, not a namespace, mirroring the credentialsSecretRef resolution
-// rule in internal/authenticator/credentials.go (ADR-23, mirroring ADR-19). The
-// minted token is a Secret-equivalent credential created at runtime and never
-// committed (Runtime Secret Handling guardrail).
-//
-// Phase note (HOL-1399): this phase ships the API type, defaults, and validation
-// only. The authorizer still resolves the credential exclusively from
-// credentialsSecretRef; the TokenRequest minting/caching/rotation that consumes
-// serviceAccountRef lands in HOL-1400. The field is additive and
-// backward-compatible.
+// rule in internal/authenticator/credentials.go. The minted token is a
+// Secret-equivalent credential created at runtime and never committed. The
+// field is additive and backward-compatible.
 type ServiceAccountReference struct {
 	// Name of the ServiceAccount in the authorizer's own namespace the authorizer
 	// mints a token for. When omitted it defaults to
@@ -148,9 +141,9 @@ type ServiceAccountReference struct {
 //     that lets a privileged operator front `kubectl --as <someone-else>` through
 //     the authorizer without the authorizer holding a per-user credential.
 //
-// Status (HOL-1433): spec.impersonation is ACTIVE. The reconciler validates it
-// and carries it into the Store Entry (HOL-1432), and the authorizer Check path
-// consumes it (HOL-1433): a non-nil spec.impersonation authorizes delegated
+// Status: spec.impersonation is ACTIVE. The reconciler validates it
+// and carries it into the Store Entry, and the authorizer Check path
+// consumes it: a non-nil spec.impersonation authorizes delegated
 // Impersonate-* passthrough for an actor whose mapped groups are on the Groups
 // allowlist below, and its Extra claims are emitted as Impersonate-Extra-<key>
 // headers in delegated mode only. Inbound Impersonate-Extra-* headers are denied
@@ -205,13 +198,10 @@ type ImpersonationConfig struct {
 	// The list is a map keyed by Key (listType=map / listMapKey=key), so the API
 	// server rejects duplicate keys at admission — exactly like spec.oidc.extra.
 	//
-	// Before HOL-1448 this field used the older actor-extra JSON name. The v1alpha1
-	// API has no conversion webhook: after the CRD schema changes, stored values
-	// using the old name are pruned by the structural schema until operators
+	// An earlier revision of this field used the older actor-extra JSON name. The
+	// v1alpha1 API has no conversion webhook: after the CRD schema changes, stored
+	// values using the old name are pruned by the structural schema until operators
 	// re-apply their Backends with spec.impersonation.extra.
-	// HOL-1448 is one phase of the HOL-1447 series and is not intended to ship on
-	// its own; promote it only with the rest of the series so the transitional
-	// pruning window is never exposed as a standalone platform release.
 	//
 	// +optional
 	// +listType=map

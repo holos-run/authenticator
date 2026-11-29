@@ -9,7 +9,7 @@ import (
 // Entry is the resolved, ready-to-serve configuration for a single Backend,
 // keyed by its spec.host. The BackendReconciler builds it once OIDC discovery
 // succeeds and the group-mapping CEL expression compiles, then registers it in
-// the Store; the gRPC Check path (HOL-1388) looks it up by the request's
+// the Store; the gRPC Check path looks it up by the request's
 // :authority/Host and uses it to validate the bearer token and resolve the
 // Kubernetes identity.
 //
@@ -37,7 +37,7 @@ type Entry struct {
 
 	// ServerURL is the upstream Kubernetes API server URL the Check path forwards
 	// authenticated requests to (spec.server.url). Recorded here for the Check
-	// path; this phase does not dial it.
+	// path; the reconciler does not dial it.
 	ServerURL string
 
 	// ServerCABundle is the optional PEM CA bundle trusted when reaching the
@@ -45,7 +45,7 @@ type Entry struct {
 	ServerCABundle []byte
 
 	// CredentialsSecretRef names the Secret holding the backend's privileged
-	// impersonator credential. The Check path (HOL-1388) resolves it; the
+	// impersonator credential. The Check path resolves it; the
 	// reconciler records the ref so the Check path need not re-read the Backend CR.
 	// It is used only when ServiceAccountRef is nil — the two credential sources are
 	// mutually exclusive (CRD CEL rule plus the runtime precedence in the Check
@@ -58,7 +58,7 @@ type Entry struct {
 	// the credential Secret. The reconciler records it normalized with its defaults
 	// (Name=DefaultImpersonatorServiceAccountName, ExpirationSeconds=3600) so the
 	// Check path need not re-apply CRD defaults. A nil ref selects the
-	// CredentialsSecretRef Secret path (HOL-1400).
+	// CredentialsSecretRef Secret path.
 	ServiceAccountRef *authenticatorv1alpha1.ServiceAccountReference
 
 	// GroupsSeparator is the single character the Check path joins the
@@ -73,10 +73,8 @@ type Entry struct {
 	// Impersonation is the resolved delegated-impersonation config
 	// (spec.impersonation), or nil when the Backend omits it (delegated
 	// impersonation disabled — the fail-closed default). The reconciler builds it
-	// once and the Check path (a later phase) consults it to decide whether a
-	// validated actor may impersonate a target identity carried on inbound
-	// Impersonate-* headers. This phase populates it but the Check path does not yet
-	// consume it, so request-path behavior is unchanged (HOL-1432).
+	// once and the Check path consults it to decide whether a validated actor may
+	// impersonate a target identity carried on inbound Impersonate-* headers.
 	Impersonation *ResolvedImpersonation
 }
 

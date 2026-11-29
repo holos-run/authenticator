@@ -324,13 +324,9 @@ type GroupMapping struct {
 
 // BackendSpec defines the desired state of a Backend: one Kubernetes API server
 // backend the authorizer fronts, with its OIDC client, claims→groups mapping,
-// and privileged credential.
-//
-// Phase note (HOL-1386): this phase ships the API types only. The authorizer
-// logic that consumes the spec — matching the request Host, validating OIDC
-// tokens, evaluating the CEL mapping, and emitting impersonation headers — lands
-// in later phases (HOL-1387, HOL-1388). Setting a Backend has no runtime effect
-// until then. The fields are additive and backward-compatible.
+// and privileged credential. The authorizer matches the request Host, validates
+// the OIDC token, evaluates the CEL mapping, and emits impersonation headers
+// from it.
 //
 // +kubebuilder:validation:XValidation:rule="!(has(self.credentialsSecretRef) && has(self.serviceAccountRef))",message="credentialsSecretRef and serviceAccountRef are mutually exclusive; set at most one"
 // +kubebuilder:validation:XValidation:rule="!(has(self.oidc.groupsPrefix) && has(self.groupMapping.celExpression))",message="oidc.groupsPrefix and groupMapping.celExpression are mutually exclusive; groupsPrefix is honored only with the default mapping"
@@ -389,8 +385,7 @@ type BackendSpec struct {
 	// suggested convention; a nil ref (the field omitted) resolves a Secret of that
 	// default name. It is mutually exclusive with serviceAccountRef (enforced by a
 	// CEL validation rule on this spec). This is the resource's only authentication
-	// dependency when set; its material is created at runtime and never committed
-	// (secret-handling guardrail).
+	// dependency when set; its material is created at runtime and never committed.
 	//
 	// It is a pointer (rather than a value) so the API server can distinguish an
 	// omitted credentialsSecretRef from an explicitly-set one — the CEL
@@ -409,11 +404,6 @@ type BackendSpec struct {
 	// omitted, the authorizer uses credentialsSecretRef. See ServiceAccountReference
 	// in common_types.go.
 	//
-	// Phase note (HOL-1399): this phase ships the field, defaults, and validation
-	// only; the controller still resolves the credential exclusively from
-	// credentialsSecretRef. The TokenRequest minting/caching/rotation that consumes
-	// serviceAccountRef lands in HOL-1400.
-	//
 	// +optional
 	ServiceAccountRef *ServiceAccountReference `json:"serviceAccountRef,omitempty"`
 
@@ -431,8 +421,8 @@ type BackendSpec struct {
 	// are pointers to distinguish omitted from set. A Backend that omits
 	// spec.impersonation is byte-for-byte unchanged.
 	//
-	// Status (HOL-1433): spec.impersonation is ACTIVE — the reconciler validates it
-	// (HOL-1432) and the authorizer Check path consumes it (HOL-1433). Setting a
+	// Status: spec.impersonation is ACTIVE — the reconciler validates it
+	// and the authorizer Check path consumes it. Setting a
 	// non-nil spec.impersonation changes request-path behavior: it authorizes
 	// delegated Impersonate-* passthrough for an actor on the Groups allowlist and
 	// emits spec.impersonation.extra in delegated mode only. It is no longer inert;
@@ -444,8 +434,7 @@ type BackendSpec struct {
 }
 
 // Condition types surfaced on Backend status. The vocabulary follows the Gateway
-// API convention; condition semantics are built out by the authorizer in a later
-// phase (HOL-1387).
+// API convention.
 const (
 	// ConditionAccepted reports whether the spec was accepted as valid and
 	// claimed by this resource (Gateway-API Accepted).
@@ -487,7 +476,7 @@ type BackendStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // Backend is the Schema for the backends API. It configures one Kubernetes API
-// server backend the Holos Authenticator fronts (ADR-23).
+// server backend the Holos Authenticator fronts.
 type Backend struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

@@ -1,11 +1,11 @@
-// Package authenticator implements the holos-authenticator service (ADR-23): an
+// Package authenticator implements the holos-authenticator service: an
 // Istio/Envoy gRPC external authorizer (envoy.service.auth.v3.Authorization)
 // that validates an OIDC identity token, maps the token's claims to Kubernetes
 // groups via a CEL expression, and returns Kubernetes impersonation headers so
 // Envoy can forward an authenticated request to a backend API server with no
 // other reverse proxy in the path.
 //
-// The ext_authz Check (HOL-1388) routes each request to a Backend by Host,
+// The ext_authz Check routes each request to a Backend by Host,
 // validates the caller's OIDC bearer token, maps its claims to groups (then drops
 // any group the Backend's spec.groupMapping.anyOf / noneOf filter does not
 // forward, logging the drop at Info — the request proceeds with the kept groups),
@@ -23,7 +23,7 @@
 // GRPCServer manager.Runnable runs Check on the manager's lifecycle and
 // leader-election context.
 //
-// Delegated impersonation (kubectl --as passthrough, HOL-1433/HOL-1449): a
+// Delegated impersonation (kubectl --as passthrough): a
 // Backend may opt into delegated impersonation via spec.impersonation. Inbound
 // Impersonate-Extra-* headers are always denied fail-closed in both modes. Any
 // other inbound Impersonate-* header is the delegated-mode switch: the authorizer
@@ -43,8 +43,7 @@
 // append=true bool into headers_to_append, which Envoy applies with appendCopy
 // ONLY IF the request already carries that header — and the inbound request never
 // carries Impersonate-Group (it is rejected fail-closed), so an appended
-// Impersonate-Group would be silently dropped before reaching the API server
-// (HOL-1416). Emitting the groups as a single overwrite (set / setCopy, which
+// Impersonate-Group would be silently dropped before reaching the API server. Emitting the groups as a single overwrite (set / setCopy, which
 // adds the header unconditionally) into a distinct non-Impersonate-* header
 // sidesteps that drop entirely; the paired Lua split filter, running after
 // ext_authz, unpacks the separator-joined list into one Impersonate-Group line
@@ -82,12 +81,11 @@ const (
 	// as (Impersonate-Uid). Like Impersonate-User it is a single value, so it is set
 	// directly under its Impersonate-* name with the overwrite/set action — no
 	// separator-join + Lua split helper is needed (that exists only for the
-	// multi-valued groups header the ext_authz append path would otherwise drop,
-	// HOL-1416).
+	// multi-valued groups header the ext_authz append path would otherwise drop).
 	headerImpersonateUID = "Impersonate-Uid"
 	// headerImpersonateGroup is the Kubernetes impersonation groups header. The
 	// authorizer never EMITS it directly (Envoy's ext_authz append path silently
-	// drops an appended Impersonate-Group, HOL-1416 — the groups are re-emitted via
+	// drops an appended Impersonate-Group — the groups are re-emitted via
 	// the separator-joined groups header + Lua split instead); it is used only to READ
 	// the actor-supplied inbound groups in delegated mode (splitInboundGroups), which
 	// arrive Envoy-comma-joined under the lowercased key.
@@ -100,7 +98,7 @@ const (
 	// defaultGroupsHeader is the default name of the single separator-joined
 	// groups header the authorizer writes the mapped Kubernetes groups into (one
 	// joined value, e.g. "oidc:dev|oidc:ops"), with an overwrite/set action so Envoy adds
-	// it unconditionally rather than dropping it (HOL-1416). It is deliberately a
+	// it unconditionally rather than dropping it. It is deliberately a
 	// non-Impersonate-* header so the inbound-rejection guard and the reject Lua
 	// filter can refuse a client-supplied copy without colliding with the real
 	// Impersonate-Group the split Lua filter ultimately emits. It is configurable
@@ -135,7 +133,7 @@ const (
 // (envoy.service.auth.v3.Authorization): it routes each request to a Backend by
 // Host, validates the caller's OIDC bearer token, resolves the backend's
 // privileged credential, and returns Kubernetes impersonation headers on success
-// or a fail-closed Denied response on any failure (ADR-23).
+// or a fail-closed Denied response on any failure.
 type CheckServer struct {
 	// UnimplementedAuthorizationServer provides forward-compatible defaults for
 	// any service methods added to the proto in the future, per the gRPC
@@ -154,8 +152,7 @@ type CheckServer struct {
 	reader client.Reader
 
 	// tokenManager mints, caches, and rotates ServiceAccount tokens via the
-	// TokenRequest API for backends whose Entry carries a ServiceAccountRef
-	// (HOL-1400). It holds the manager's writable client because TokenRequest is a
+	// TokenRequest API for backends whose Entry carries a ServiceAccountRef. It holds the manager's writable client because TokenRequest is a
 	// create. It may be nil when no writable client was wired (e.g. Secret-only test
 	// servers); a nil manager with a ServiceAccount-backed backend is handled
 	// fail-closed in resolveCredential.
@@ -168,7 +165,7 @@ type CheckServer struct {
 	namespace string
 
 	// groupsHeader is the name of the single separator-joined groups header the
-	// OK response writes the mapped groups into (HOL-1416), set from the
+	// OK response writes the mapped groups into, set from the
 	// --impersonate-groups-header flag. An empty value resolves to
 	// defaultGroupsHeader ("x-impersonate-groups") via groupsHeaderName, so a
 	// zero-value CheckServer behaves as the documented default.
@@ -205,7 +202,7 @@ func (s *CheckServer) groupsHeaderName() string {
 }
 
 // ValidateGroupsHeader canonicalizes name to lowercase and validates it is usable
-// as the groups header the OK response writes (HOL-1416). The name MUST be a
+// as the groups header the OK response writes. The name MUST be a
 // non-empty, valid HTTP header field name (RFC 7230 token characters only) and MUST
 // be neither the Authorization header nor an Impersonate-* header: configuring
 // "Authorization" would treat the caller's required bearer token as a smuggled
@@ -362,7 +359,7 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 	host := http.GetHost()
 
 	// Log every header the authorizer returns to Envoy at a single exit point,
-	// whichever branch produced the response (HOL-1415). The deferred call sees the
+	// whichever branch produced the response. The deferred call sees the
 	// named resp return, so it covers the OK path and all fail-closed denials
 	// without threading logging through each return. It is a no-op unless V(1) debug
 	// logging is enabled, so it adds no cost on the normal path.
@@ -380,7 +377,7 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 	headers := http.GetHeaders()
 
 	// 2. Reject the always-forbidden inbound headers fail-closed (both modes):
-	//   - the configured groups header (HOL-1416): the split Lua filter turns its
+	//   - the configured groups header: the split Lua filter turns its
 	//     separator-joined list into Impersonate-Group lines for the API server, so a
 	//     client-supplied value (e.g. X-Impersonate-Groups: system:masters) would be
 	//     smuggled the same way an Impersonate-Group would; and
@@ -559,7 +556,7 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 	// passthrough path regardless of the configured separator — Envoy comma-joins
 	// duplicate inbound Impersonate-Group lines, so it is indistinguishable from
 	// two groups on arrival; splitInboundGroups has already split it. A group
-	// containing the configured separator is rejected here, per HOL-1416.)
+	// containing the configured separator is rejected here.)
 	if group, ok := firstUnsafeGroup(passthroughGroups, sep); ok {
 		// Audit at Info level: passthrough groups are part of the delegated target
 		// identity, so unsafe values are recorded with actor and target context.
@@ -780,12 +777,12 @@ func bearerToken(headers map[string]string) (string, bool) {
 // emitted with the same overwrite/set action directly under their Impersonate-*
 // names. Unlike the multi-valued groups header they need no separator-join + Lua split:
 // a single overwrite header is added unconditionally by Envoy (setCopy), so the
-// ext_authz append-drop that motivated the groups helper (HOL-1416) does not apply. The mapped
+// ext_authz append-drop that motivated the groups helper does not apply. The mapped
 // groups are emitted as ONE separator-joined value (e.g. "oidc:dev|oidc:ops"
 // with the default vertical-pipe separator; sep is the backend's configured
 // spec.groupsHeaderSeparator) under
 // the configured groups header (s.groupsHeaderName, default X-Impersonate-Groups),
-// NOT as repeated Impersonate-Group append options (HOL-1416): Envoy's ext_authz
+// NOT as repeated Impersonate-Group append options: Envoy's ext_authz
 // path puts an append=true header in headers_to_append, which it applies with
 // appendCopy only if the request ALREADY carries that header — and the inbound
 // request never carries Impersonate-Group (it is rejected fail-closed), so an
@@ -798,8 +795,7 @@ func bearerToken(headers map[string]string) (string, bool) {
 // Impersonate-Group header per group and does NOT split a joined value). A
 // request that maps to zero groups emits no groups header at all. Self mode does
 // not emit spec.impersonation.extra; those actor-audit extras are
-// delegated-mode-only. See docs/runbooks/holos-authenticator.md ("Splitting the
-// groups header") and ADR-23.
+// delegated-mode-only.
 //
 // The caller's original Authorization is NOT listed in HeadersToRemove. Setting
 // Authorization with OVERWRITE_IF_EXISTS_OR_ADD already discards any
@@ -833,14 +829,14 @@ func (s *CheckServer) okResponse(identity *Identity, sep, impersonatorToken stri
 	return okResponseFromHeaders(headers, nil)
 }
 
-// delegatedResponse builds the DELEGATED-mode allow CheckResponse (HOL-1433) for an
+// delegatedResponse builds the DELEGATED-mode allow CheckResponse for an
 // authorized actor impersonating a target carried on inbound Impersonate-* headers.
 // It forwards the actor-supplied target VERBATIM — Impersonate-User and
 // Impersonate-Uid — and re-emits the actor-supplied groups
 // (already split from the Envoy-comma-joined inbound Impersonate-Group by the caller)
 // as the single separator-joined groups header the paired Lua split filter unpacks, the
 // same encoding self mode uses (a bare Impersonate-Group would be dropped by
-// Envoy's ext_authz append path, HOL-1416). It then stamps the actor's OWN identity
+// Envoy's ext_authz append path). It then stamps the actor's OWN identity
 // into Impersonate-Extra-<key> headers (identity.ImpersonationExtra) and writes the
 // impersonator credential to Authorization. It deliberately does NOT emit any
 // actor-DERIVED identity (Impersonate-User/groups/Uid/spec.oidc.extra): in
@@ -869,7 +865,7 @@ func (s *CheckServer) delegatedResponse(identity *Identity, headers map[string]s
 	}
 	// Re-emit the actor-supplied groups through the separator-joined groups header
 	// + Lua split, exactly as self mode does — never as a bare Impersonate-Group,
-	// which Envoy's ext_authz append path would drop (HOL-1416). The elements were
+	// which Envoy's ext_authz append path would drop. The elements were
 	// already checked for unsafe (separator/surrounding-whitespace) values by the
 	// caller.
 	if len(passthroughGroups) > 0 {
@@ -955,13 +951,13 @@ func deniedResponse(code typev3.StatusCode, message string, headers []*corev3.He
 // logResponseHeaders logs, at V(1) debug verbosity, every header the authorizer
 // returns to Envoy for this request — one log line per HeaderValueOption — so an
 // operator troubleshooting whether Envoy mishandles the impersonation headers can
-// confirm exactly which headers were emitted and how each is applied (HOL-1415).
+// confirm exactly which headers were emitted and how each is applied.
 // It reports the decision branch (ok vs denied) and, for a denial, the HTTP status
 // the downstream client receives. Each header line carries its name, value, the
 // append_action enum, and the deprecated append bool — the field Envoy's ext_authz
-// path actually reads (HOL-1414) — so a mismatch between the two is visible in the
+// path actually reads — so a mismatch between the two is visible in the
 // logs. Every header the authorizer emits now uses the overwrite/set action (the
-// append bool is false), the groups header included (HOL-1416). The whole function
+// append bool is false), the groups header included. The whole function
 // is skipped unless V(1) is enabled, so
 // it costs nothing on the normal path; the Authorization value is redacted because
 // it carries the impersonator credential.
@@ -999,7 +995,7 @@ func (s *CheckServer) logResponseHeaders(host string, resp *authv3.CheckResponse
 			"name", hv.GetKey(),
 			"value", redactHeaderValue(hv.GetKey(), hv.GetValue()),
 			"appendAction", h.GetAppendAction().String(),
-			//nolint:staticcheck // SA1019: ext_authz reads the deprecated append bool (HOL-1414); log it to debug header handling
+			//nolint:staticcheck // SA1019: ext_authz reads the deprecated append bool; log it to debug header handling
 			"append", h.GetAppend().GetValue(),
 		)
 	}
@@ -1022,7 +1018,7 @@ func redactHeaderValue(name, value string) string {
 // any existing header of that name (or adding it when absent). Every header the
 // authorizer returns now uses this overwrite/set action: the groups header is a
 // single separator-joined value the Lua split filter unpacks, so no append option is
-// emitted (HOL-1416). An overwrite header lands in Envoy's headers_to_set bucket,
+// emitted. An overwrite header lands in Envoy's headers_to_set bucket,
 // applied with setCopy, which adds the header even when the request did not carry
 // it — unlike an append header, which Envoy drops on the ext_authz path when no
 // matching request header already exists.

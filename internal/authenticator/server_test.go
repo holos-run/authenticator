@@ -158,7 +158,7 @@ func checkRequest(host string, headers map[string]string) *authv3.CheckRequest {
 // TestCheckAllowSetsImpersonationHeaders is the happy path: a known host, a valid
 // token, and a resolvable credential. It asserts the OK response sets
 // Impersonate-User (overwrite), a single pipe-joined groups header (overwrite,
-// default x-impersonate-groups — HOL-1416), and the impersonator token as
+// default x-impersonate-groups), and the impersonator token as
 // Authorization (overwrite, which replaces the caller's token in place — so
 // HeadersToRemove is empty).
 func TestCheckAllowSetsImpersonationHeaders(t *testing.T) {
@@ -228,7 +228,7 @@ func TestCheckAllowNoGroups(t *testing.T) {
 }
 
 // TestCheckAllowSetsUIDAndExtraHeaders is the end-to-end happy path for the UID and
-// extra mappings (HOL-1419): a backend configured with a UID claim and an extra
+// extra mappings: a backend configured with a UID claim and an extra
 // mapping returns Impersonate-Uid and Impersonate-Extra-<key> alongside the username,
 // groups, and impersonator Authorization. The username is read from email, the UID
 // from sub (a stable identifier), and the extra carries email.
@@ -268,7 +268,7 @@ func TestCheckAllowSetsUIDAndExtraHeaders(t *testing.T) {
 	})
 }
 
-// TestOkResponseGroupsHeaderIsJoinedOverwrite pins the HOL-1416 fix: the mapped
+// TestOkResponseGroupsHeaderIsJoinedOverwrite pins the groups-header fix: the mapped
 // groups are emitted as a SINGLE separator-joined value under the configured
 // groups header, with the OVERWRITE (set) action and no append bool — never as
 // repeated Impersonate-Group append options. An append header is dropped by Envoy's
@@ -292,7 +292,7 @@ func TestOkResponseGroupsHeaderIsJoinedOverwrite(t *testing.T) {
 	if got, want := groups.GetAppendAction(), corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD; got != want {
 		t.Errorf("groups header append action = %v, want %v", got, want)
 	}
-	if got := groups.GetAppend().GetValue(); got != false { //nolint:staticcheck // SA1019: ext_authz reads the deprecated append bool (HOL-1416)
+	if got := groups.GetAppend().GetValue(); got != false { //nolint:staticcheck // SA1019: ext_authz reads the deprecated append bool
 		t.Errorf("groups header append bool = %v, want false (set, not append)", got)
 	}
 }
@@ -390,8 +390,7 @@ func TestValidateExtraKey(t *testing.T) {
 	}
 }
 
-// TestValidateGroupsHeader asserts the --impersonate-groups-header validation
-// (HOL-1416): valid names are canonicalized to lowercase, and an empty name, a name
+// TestValidateGroupsHeader asserts the --impersonate-groups-header validation: valid names are canonicalized to lowercase, and an empty name, a name
 // with non-token characters, the Authorization header, or any Impersonate-* header
 // is rejected — the misconfigurations that would break the authorizer's security
 // model.
@@ -438,7 +437,7 @@ func TestValidateGroupsHeader(t *testing.T) {
 // of surrounding whitespace; a value holding the separator ("dev|system:masters")
 // would fan out into multiple impersonated groups, and surrounding whitespace
 // (" system:masters") would be trimmed into the bare group — both must be
-// rejected, not impersonated (HOL-1413).
+// rejected, not impersonated.
 func TestCheckDeniesUnsafeGroup(t *testing.T) {
 	const host = "api.example.com"
 	cases := map[string][]any{
@@ -573,7 +572,7 @@ func TestValidateGroupsSeparator(t *testing.T) {
 // TestCheckInboundImpersonationHeaderDenies asserts that on a backend with delegated
 // impersonation DISABLED (spec.impersonation nil — the default), a request carrying
 // any client-supplied Impersonate-* header is denied fail-closed (HTTP 403), closing
-// the header-smuggling / confused-deputy hole (ADR-23): the authorizer injects
+// the header-smuggling / confused-deputy hole: the authorizer injects
 // the backend's privileged credential downstream, so a smuggled
 // Impersonate-Group: system:masters must never survive to the API server. Each
 // impersonation-header variant is rejected, even when an otherwise-valid bearer
@@ -614,7 +613,7 @@ func TestCheckInboundImpersonationHeaderDenies(t *testing.T) {
 // TestCheckInboundGroupsHeaderDenies asserts that a request carrying a
 // client-supplied copy of the configured groups header (default
 // x-impersonate-groups, and a custom name) is denied fail-closed (HTTP 403),
-// closing the smuggling vector the Lua reject filter also guards (HOL-1416): the
+// closing the smuggling vector the Lua reject filter also guards: the
 // split Lua turns that header's comma list into Impersonate-Group lines, so a
 // client value (e.g. x-impersonate-groups: system:masters) must never survive — and
 // a request mapping to zero groups emits no groups header to overwrite it.
@@ -917,7 +916,7 @@ func newExtraAuthenticator(t *testing.T, claims map[string]any, usernameClaim st
 
 // resolvedImpersonation builds a *ResolvedImpersonation for the Entry from an
 // allowlisted group set and impersonation extra mappings, mirroring what the reconciler
-// stores (HOL-1432).
+// stores.
 func resolvedImpersonation(groups []string, impersonationExtra []authenticatorv1alpha1.ExtraMapping) *ResolvedImpersonation {
 	set := make(map[string]struct{}, len(groups))
 	for _, g := range groups {
@@ -1223,7 +1222,7 @@ func TestCheckDelegatedModeUnauthorizedActorDenies(t *testing.T) {
 
 // TestCheckDelegatedModeNilImpersonationDenies asserts case (d): a Backend with
 // spec.impersonation nil denies any inbound Impersonate-* header fail-closed exactly
-// as before HOL-1433 — backward compatibility. Even a caller whose groups would be
+// as before delegated impersonation existed — backward compatibility. Even a caller whose groups would be
 // allowlisted by some other backend gets no delegated behavior here.
 func TestCheckDelegatedModeNilImpersonationDenies(t *testing.T) {
 	const host = "api.example.com"
@@ -1675,7 +1674,7 @@ func assertDenied(t *testing.T, resp *authv3.CheckResponse, httpStatus typev3.St
 // option's header name, value, append action, and the deprecated append bool. The
 // append bool is what Envoy's ext_authz path actually reads to choose append vs.
 // overwrite, so it is part of the contract, not incidental — every header the
-// authorizer now emits uses the overwrite/set action with the bool unset (HOL-1416).
+// authorizer now emits uses the overwrite/set action with the bool unset.
 func assertHeaderOptions(t *testing.T, got, want []*corev3.HeaderValueOption) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -1692,7 +1691,7 @@ func assertHeaderOptions(t *testing.T, got, want []*corev3.HeaderValueOption) {
 			t.Errorf("header[%d] %q append action = %v, want %v", i,
 				gh.GetKey(), got[i].GetAppendAction(), want[i].GetAppendAction())
 		}
-		//nolint:staticcheck // SA1019: ext_authz reads the deprecated append bool (HOL-1414)
+		//nolint:staticcheck // SA1019: ext_authz reads the deprecated append bool
 		gotAppend, wantAppend := got[i].GetAppend().GetValue(), want[i].GetAppend().GetValue()
 		if gotAppend != wantAppend {
 			t.Errorf("header[%d] %q append bool = %v, want %v", i,
@@ -1739,7 +1738,7 @@ func TestRedactHeaderValue(t *testing.T) {
 // TestLogResponseHeadersLogsEachOkHeader asserts the debug hook emits one summary
 // line plus one line per header an OK response carries, with each header's name,
 // append action, and the deprecated append bool, and with the Authorization token
-// redacted (HOL-1415).
+// redacted.
 func TestLogResponseHeadersLogsEachOkHeader(t *testing.T) {
 	sink := newCaptureSink(true)
 	s := &CheckServer{log: logr.New(sink)}
@@ -1761,7 +1760,7 @@ func TestLogResponseHeadersLogsEachOkHeader(t *testing.T) {
 	}
 
 	// Impersonate-User overwrite, the single pipe-joined groups header (overwrite,
-	// append bool false — HOL-1416), Authorization overwrite with the token redacted.
+	// append bool false), Authorization overwrite with the token redacted.
 	wantLines := []struct {
 		name, value  string
 		appendBool   bool
@@ -1797,7 +1796,7 @@ func TestLogResponseHeadersLogsEachOkHeader(t *testing.T) {
 
 // TestLogResponseHeadersDeniedReportsStatus asserts a denied response logs the
 // denied decision, the HTTP status the client receives, and any challenge header it
-// carries (HOL-1415).
+// carries.
 func TestLogResponseHeadersDeniedReportsStatus(t *testing.T) {
 	sink := newCaptureSink(true)
 	s := &CheckServer{log: logr.New(sink)}

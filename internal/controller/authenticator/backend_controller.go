@@ -35,8 +35,8 @@ type BackendReconciler struct {
 	// Client is the manager's cached client for the Backend CR and its status.
 	client.Client
 	// APIReader is the manager's non-caching reader. It is wired for parity with
-	// the quay controllers (credential Secret reads happen in the Check path,
-	// HOL-1388); this phase does not read Secrets.
+	// holos-controller's reconcilers; credential Secret reads happen in the Check
+	// path, so the reconciler does not read Secrets.
 	APIReader client.Reader
 	// Recorder emits Kubernetes Events for ready/failed/rejected transitions.
 	Recorder record.EventRecorder
@@ -55,14 +55,13 @@ type BackendReconciler struct {
 // +kubebuilder:rbac:groups=authenticator.holos.run,resources=backends/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 //
-// NOTE: this reconciler intentionally requests NO Secret access. This phase
-// records spec.credentialsSecretRef in the store but never reads the Secret —
-// the privileged impersonator credential is resolved on the Check path
-// (HOL-1388), which must do so via a namespace-scoped Role/RoleBinding rather
-// than the cluster-wide `secrets get` a ClusterRole grant would imply (the
-// confused-deputy hazard the main.go wiring calls out). Adding `secrets get`
-// here would grant cluster-wide Secret reads for a capability this phase does
-// not exercise.
+// NOTE: this reconciler intentionally requests NO Secret access. It records
+// spec.credentialsSecretRef in the store but never reads the Secret — the
+// privileged impersonator credential is resolved on the Check path, which must
+// do so via a namespace-scoped Role/RoleBinding rather than the cluster-wide
+// `secrets get` a ClusterRole grant would imply (the confused-deputy hazard the
+// main.go wiring calls out). Adding `secrets get` here would grant cluster-wide
+// Secret reads for a capability the reconciler does not exercise.
 
 // Reconcile drives a Backend toward its desired state. Loop shape: fetch CR
 // (not-found ⇒ drop from the Store) → compile the group-mapping CEL (a malformed
@@ -252,7 +251,7 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	// defaults so the Check path need not re-apply them — the CRD defaults populate
 	// for an API-server-validated CR, but normalizing here keeps the Check path's
 	// minting deterministic even if an Entry were ever built from a CR that bypassed
-	// defaulting (HOL-1400). serviceAccountRef and credentialsSecretRef are mutually
+	// defaulting. serviceAccountRef and credentialsSecretRef are mutually
 	// exclusive (the CRD CEL rule); the Check path additionally prefers the SA path
 	// when both are somehow present, so recording the SA ref is sufficient.
 	saRef := normalizeServiceAccountRef(backend.Spec.ServiceAccountRef)

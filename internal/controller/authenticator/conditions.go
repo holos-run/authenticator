@@ -1,14 +1,13 @@
 // Package authenticator holds the controller-runtime reconciler for the
-// authenticator.holos.run API group (ADR-23): the Backend reconciler that
+// authenticator.holos.run API group: the Backend reconciler that
 // validates a backend's OIDC client and upstream API server configuration and
-// reports rich status. The reconciler itself lands in a later phase (HOL-1387);
-// this file ships the shared status vocabulary ahead of it.
+// reports rich status.
 //
 // This file is the home of the Gateway-API-style condition types and reasons,
 // and the small helpers the reconciler uses to set them with
 // apimachinery/pkg/api/meta.SetStatusCondition. Keeping the vocabulary in one
-// place mirrors internal/controller/quay/conditions.go so a future Kind in this
-// group reuses exactly the same condition types and reasons.
+// place means a future Kind in this group reuses exactly the same condition
+// types and reasons.
 package authenticator
 
 import (

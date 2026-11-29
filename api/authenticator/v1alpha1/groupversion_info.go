@@ -1,7 +1,7 @@
 // Package v1alpha1 contains the API types for the authenticator.holos.run API
 // group, version v1alpha1.
 //
-// The group models the configuration of the Holos Authenticator (ADR-23): an
+// The group models the configuration of the Holos Authenticator: an
 // Istio/Envoy gRPC external authorizer that fronts one or more Kubernetes API
 // server backends — in-cluster or external — authenticating end users via OIDC,
 // mapping token claims to Kubernetes groups via a CEL expression, and returning
@@ -12,7 +12,7 @@
 // API server or the OIDC issuer is a runtime concern of the authorizer, never an
 // API-type import: this package depends only on k8s.io/api*,
 // k8s.io/apimachinery, and sigs.k8s.io/controller-runtime — mirroring the
-// quay.holos.run dependency boundary (ADR-19).
+// quay.holos.run dependency boundary.
 //
 // +kubebuilder:object:generate=true
 // +groupName=authenticator.holos.run

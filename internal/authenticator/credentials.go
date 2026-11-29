@@ -22,9 +22,8 @@ const credentialKeyToken = "token"
 // DefaultAuthorizerNamespace is the namespace the authorizer resolves credential
 // Secrets from when POD_NAMESPACE is unset. The credential Secret always lives in
 // the authorizer's own namespace, never the Backend's namespace — the Backend's
-// spec.credentialsSecretRef names only the Secret, not a namespace (ADR-23,
-// mirroring ADR-19). This matches the namespace the authenticator deploys into
-// (HOL-1389).
+// spec.credentialsSecretRef names only the Secret, not a namespace. This
+// matches the namespace the authenticator deploys into.
 const DefaultAuthorizerNamespace = "holos-authenticator"
 
 // missingCredentialError reports that the credential Secret, or the required key
@@ -40,7 +39,7 @@ func (e *missingCredentialError) Error() string { return e.msg }
 
 // AuthorizerNamespace returns the namespace the authorizer resolves credential
 // Secrets from: the POD_NAMESPACE env (set via the downward API in the
-// deployment, HOL-1389) when present, otherwise DefaultAuthorizerNamespace. It is
+// deployment) when present, otherwise DefaultAuthorizerNamespace. It is
 // exported so main can pass it into NewCheckServer, keeping the resolution rule in
 // one place alongside the Secret reader that consumes it.
 func AuthorizerNamespace() string {
@@ -54,7 +53,7 @@ func AuthorizerNamespace() string {
 // whichever credential source the Entry declares. It is the single dispatch point
 // for the Check path's credential resolution so the precedence rule lives in one
 // place: when entry.ServiceAccountRef is set, mint a short-lived token for that
-// ServiceAccount via tm (the TokenRequest path, HOL-1400); otherwise read the
+// ServiceAccount via tm (the TokenRequest path); otherwise read the
 // credential Secret named by entry.CredentialsSecretRef (the original path).
 //
 // The two sources are mutually exclusive at the CRD level (a CEL rule rejects
@@ -95,7 +94,8 @@ func resolveCredential(ctx context.Context, reader client.Reader, tm *TokenManag
 // reader is the manager's APIReader (a non-caching reader), used so the Check
 // path reads the credential Secret without a cluster-wide Secret informer cache
 // — the authorizer holds only get on Secrets in its own namespace, not
-// list/watch (HOL-1389 RBAC). namespace is the authorizer's own namespace.
+// list/watch (see the RBAC markers in cmd/holos-authenticator). namespace is the
+// authorizer's own namespace.
 //
 // A missing Secret, or a missing/empty token key, returns a
 // *missingCredentialError so the Check path denies fail-closed and names the

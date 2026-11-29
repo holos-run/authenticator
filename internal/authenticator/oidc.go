@@ -514,7 +514,7 @@ func DiscoverVerifier(ctx context.Context, issuerURL, clientID string, caBundle 
 	// reachable issuer with a broken or empty key set fails discovery
 	// (Programmed=False) instead of being marked Ready and then failing every token
 	// verification later (Codex round 1), AND so the same hardened kid/alg-binding
-	// key set the static path uses verifies discovery-path tokens (HOL-1396), keeping
+	// key set the static path uses verifies discovery-path tokens, keeping
 	// the two paths from diverging.
 	jwksURL, advertisedAlgs, err := discoveryClaims(provider)
 	if err != nil {

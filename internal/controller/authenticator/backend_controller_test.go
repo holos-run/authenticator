@@ -237,7 +237,7 @@ func TestReconcileUsernamePrefixApplied(t *testing.T) {
 // TestReconcileUIDAndExtraApplied asserts a Backend setting spec.oidc.uidClaim and
 // spec.oidc.extra becomes Ready and that its registered Store entry's Authenticator
 // resolves the UID and the extra value — proving the API fields are wired into the
-// runtime identity resolution (HOL-1419). The username is read from email, the UID
+// runtime identity resolution. The username is read from email, the UID
 // from the stable sub claim, and the extra carries email.
 func TestReconcileUIDAndExtraApplied(t *testing.T) {
 	ctx := context.Background()
@@ -390,7 +390,7 @@ func TestReconcileImpersonationApplied(t *testing.T) {
 
 // TestReconcileImpersonationNilEntryEmpty asserts a Backend without
 // spec.impersonation reconciles Ready and its Store entry carries a nil resolved
-// impersonation (feature off), so the plumbing is inert by default (HOL-1432).
+// impersonation (feature off), so the plumbing is inert by default.
 func TestReconcileImpersonationNilEntryEmpty(t *testing.T) {
 	ctx := context.Background()
 	ns := makeNamespace(ctx, t)
@@ -418,7 +418,7 @@ func TestReconcileImpersonationNilEntryEmpty(t *testing.T) {
 // TestReconcileInvalidImpersonationExtraKeyRejects asserts a Backend whose
 // spec.impersonation.extra names a non-canonical extra key is rejected as an
 // invalid spec (Accepted/Ready=False, reason InvalidSpec), mirroring the
-// spec.oidc.extra key check, and leaves nothing in the store (HOL-1432).
+// spec.oidc.extra key check, and leaves nothing in the store.
 func TestReconcileInvalidImpersonationExtraKeyRejects(t *testing.T) {
 	ctx := context.Background()
 	ns := makeNamespace(ctx, t)
@@ -939,7 +939,7 @@ func TestReconcileIsIdempotent(t *testing.T) {
 // (x-kubernetes-validations on BackendSpec) rejects a Backend that sets BOTH
 // credentialsSecretRef and serviceAccountRef, and accepts a Backend that sets
 // only one, or neither. The rejection is enforced by the API server at admission
-// time (HOL-1399), so the assertion is on the Create error, not the reconciler.
+// time, so the assertion is on the Create error, not the reconciler.
 func TestBackendCredentialRefMutualExclusion(t *testing.T) {
 	ctx := context.Background()
 	ns := makeNamespace(ctx, t)
@@ -984,7 +984,7 @@ func TestBackendCredentialRefMutualExclusion(t *testing.T) {
 // (x-kubernetes-validations on BackendSpec) rejects a Backend that sets BOTH
 // oidc.groupsPrefix and groupMapping.celExpression, and admits a Backend that
 // sets only oidc.groupsPrefix (which round-trips). The rejection is enforced by
-// the API server at admission time (HOL-1406), so the assertion is on the Create
+// the API server at admission time, so the assertion is on the Create
 // error, not the reconciler.
 func TestBackendGroupsPrefixMutualExclusion(t *testing.T) {
 	ctx := context.Background()
@@ -1033,7 +1033,7 @@ func TestBackendGroupsPrefixMutualExclusion(t *testing.T) {
 
 // TestBackendExtraListMapKey asserts the CRD's listType=map / listMapKey=key on
 // spec.oidc.extra: the API server rejects two entries sharing the same key at
-// admission, and admits (and round-trips) a list of unique keys (HOL-1419).
+// admission, and admits (and round-trips) a list of unique keys.
 func TestBackendExtraListMapKey(t *testing.T) {
 	ctx := context.Background()
 	ns := makeNamespace(ctx, t)
@@ -1167,7 +1167,7 @@ func TestBackendUsernamePrefixRoundTrips(t *testing.T) {
 // setting oidc.groupsPrefix while sending an explicit empty groupMapping.celExpression
 // is rejected by MinLength=1 on celExpression — so the groupsPrefix↔celExpression
 // has() mutual-exclusion rule never fires spuriously on the default-mapping
-// wire-format case (HOL-1406, review round 2). The typed client drops "" via
+// wire-format case. The typed client drops "" via
 // omitempty, so this uses an unstructured object to send the literal empty value.
 func TestBackendGroupsPrefixWithExplicitEmptyCEL(t *testing.T) {
 	ctx := context.Background()
@@ -1250,7 +1250,7 @@ func TestBackendServiceAccountRefDefaults(t *testing.T) {
 // TestReconcileRecordsServiceAccountRef asserts that reconciling a Backend whose
 // spec sets serviceAccountRef records the resolved ref (normalized with its
 // defaults) on the Store Entry the Check path reads, and leaves CredentialsSecretRef
-// at its zero value (HOL-1400). It is the reconciler half of the Check path's
+// at its zero value. It is the reconciler half of the Check path's
 // serviceAccountRef credential source.
 func TestReconcileRecordsServiceAccountRef(t *testing.T) {
 	ctx := context.Background()

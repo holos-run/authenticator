@@ -104,9 +104,7 @@ func TestGroupMapperGroups(t *testing.T) {
 		},
 		{
 			// The SA-virtual-groups expression documented for KSA / static-JWKS
-			// backends (ADR-23 Rev 3, the runbook's "KSA / static-JWKS backends"
-			// section, and the holos-authenticator component's remote-cluster-a
-			// example Backend). A projected service-account ID token carries a
+			// backends (the remote-cluster example Backend). A projected service-account ID token carries a
 			// nested kubernetes.io claim whose namespace field reproduces the SA's
 			// three Kubernetes virtual groups. This case proves the documented
 			// expression compiles and evaluates so the docs cannot ship an

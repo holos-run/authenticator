@@ -1,23 +1,20 @@
-// Command holos-authenticator is the Holos Authenticator (ADR-23): an Istio/Envoy
+// Command holos-authenticator is the Holos Authenticator: an Istio/Envoy
 // gRPC external authorizer (envoy.service.auth.v3.Authorization) that fronts one
-// or more Kubernetes API server backends — in-cluster or external — and (in later
-// phases) authenticates end users via OIDC, maps token claims to Kubernetes
-// groups via a CEL expression, and returns Kubernetes impersonation headers so
-// Envoy forwards each request to the API server with no other reverse proxy in
-// the path.
+// or more Kubernetes API server backends — in-cluster or external —
+// authenticates end users via OIDC, maps token claims to Kubernetes groups via a
+// CEL expression, and returns Kubernetes impersonation headers so Envoy forwards
+// each request to the API server with no other reverse proxy in the path.
 //
-// Like holos-controller (ADR-18), this binary uses the conventional
+// Like holos-controller, this binary uses the conventional
 // kubebuilder wiring — the standard library flag package plus
 // controller-runtime's zap log flags — because that is the idiom every
 // controller-runtime manager and operator tutorial assumes, and it keeps the
 // manager legible to the kubebuilder toolchain.
 //
-// The scaffold (HOL-1385) starts the manager, serves health and Prometheus
-// metrics endpoints, and runs the ext_authz gRPC server as a manager.Runnable
-// whose Check is a stub always-Denied (HTTP 403) response. HOL-1386 adds the
-// authenticator.holos.run/v1alpha1 API group (the Backend CRD) and registers it
-// in the manager's scheme; the OIDC validation, CEL mapping, and impersonation
-// output that consume a Backend land in HOL-1387..HOL-1389.
+// main starts the manager, serves health and Prometheus metrics endpoints,
+// registers the authenticator.holos.run/v1alpha1 API group (the Backend CRD) in
+// the manager's scheme, runs the Backend reconciler, and runs the ext_authz gRPC
+// server as a manager.Runnable.
 package main
 
 import (
@@ -41,24 +38,24 @@ import (
 
 // RBAC the authenticator needs: leader-election leases and event recording, plus
 // read/status access to the authenticator.holos.run Backend CRs the reconciler
-// watches (HOL-1387). These markers generate the authenticator's own RBAC role
+// watches. These markers generate the authenticator's own RBAC role
 // (holos-authenticator-role) via `make authenticator-manifests`, scoped to the
 // authenticator packages — distinct from the controller's
 // holos-controller-manager-role.
 //
 // Secret access is granted only as a namespace-scoped `get` on the authorizer's
-// own namespace, not cluster-wide. The Check data path (HOL-1388) resolves each
+// own namespace, not cluster-wide. The Check data path resolves each
 // backend's privileged impersonator credential Secret from the authorizer's
 // namespace via the manager's APIReader. The marker below carries a `namespace`
 // field so `make authenticator-manifests` emits a namespaced Role (not a
 // ClusterRole) in the authorizer's namespace — a cluster-wide `secrets` verb
 // would over-grant cluster-wide Secret reads. The
 // config/deploy/holos-authenticator base ships the RoleBinding that binds it to
-// the authorizer's ServiceAccount. The Backend reconciler (HOL-1387) still never
+// the authorizer's ServiceAccount. The Backend reconciler still never
 // reads Secrets; only this data path does.
 //
 // The authorizer also mints short-lived impersonator tokens for a ServiceAccount
-// in its own namespace via the TokenRequest API (spec.serviceAccountRef, HOL-1400)
+// in its own namespace via the TokenRequest API (spec.serviceAccountRef)
 // when a Backend selects that credential source instead of a Secret. TokenRequest
 // is a create on the serviceaccounts/token sub-resource; the marker is namespaced
 // (a Role, not a ClusterRole) so the authorizer can mint only in its own
@@ -101,7 +98,7 @@ var (
 
 func init() {
 	// Register the Kubernetes core types so the manager's client and cache can
-	// serve them, plus the authenticator.holos.run group (HOL-1386) whose Backend
+	// serve them, plus the authenticator.holos.run group whose Backend
 	// CRs configure the authorizer's API server backends. Unlike holos-controller
 	// this binary registers no quay.holos.run or keycloak.holos.run groups.
 	utilruntimeMust(clientgoscheme.AddToScheme(scheme))
@@ -129,7 +126,7 @@ func main() {
 	// separator-joined header (the join character is each Backend's
 	// spec.groupsHeaderSeparator, default "|") that a paired Lua split filter
 	// unpacks into one Impersonate-Group line
-	// per group (HOL-1416). It is deliberately NOT Impersonate-Group: an
+	// per group. It is deliberately NOT Impersonate-Group: an
 	// authorizer-returned append header is dropped by Envoy's ext_authz path when the
 	// request does not already carry it, whereas an overwrite into a distinct header
 	// is added unconditionally. The default x-impersonate-groups is overridable per
@@ -158,7 +155,7 @@ func main() {
 	// Impersonate-* header) would break the authorizer's security model — e.g.
 	// "Authorization" would treat the caller's required bearer token as a smuggled
 	// groups header and deny every request — so fail fast at startup rather than
-	// silently misbehaving (HOL-1416). The returned value is the canonical lowercase
+	// silently misbehaving. The returned value is the canonical lowercase
 	// header name the CheckServer and the paired Lua filters must agree on.
 	groupsHeader, err := authenticator.ValidateGroupsHeader(groupsHeader)
 	if err != nil {
@@ -230,7 +227,7 @@ func main() {
 
 	// Register the Backend reconciler: it watches Backend CRs, performs OIDC
 	// discovery, compiles the group-mapping CEL expression, sets Gateway-API
-	// status, and maintains the shared store (HOL-1387).
+	// status, and maintains the shared store.
 	if err := (&authenticatorctrl.BackendReconciler{
 		Client: mgr.GetClient(),
 		Store:  store,
@@ -242,14 +239,14 @@ func main() {
 	// Register the ext_authz gRPC server as a manager.Runnable so it shares the
 	// manager's lifecycle and leader-election context. It does not require
 	// leadership (NeedLeaderElection returns false): every replica must answer
-	// Envoy, not only the elected leader. The Check (HOL-1388) routes by Host
+	// Envoy, not only the elected leader. The Check routes by Host
 	// through the shared store, validates the caller's OIDC token, and returns
 	// Kubernetes impersonation headers, resolving each backend's privileged
 	// credential from the authorizer's own namespace — either reading the credential
 	// Secret via the manager's APIReader (a non-caching reader) or minting a
 	// short-lived ServiceAccount token via the manager's writable client (the
 	// TokenRequest create the APIReader cannot perform), per the backend's
-	// serviceAccountRef/credentialsSecretRef source (HOL-1400).
+	// serviceAccountRef/credentialsSecretRef source.
 	grpcServer := &authenticator.GRPCServer{
 		Addr: grpcAddr,
 		Check: authenticator.NewCheckServer(
