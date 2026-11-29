@@ -1,4 +1,4 @@
-# Keep the build context small: Dockerfile.authenticator needs only go.mod,
+# Keep the build context small: the Dockerfile needs only go.mod,
 # go.sum, cmd/holos-authenticator, api/ and internal/.
 .git
 .github

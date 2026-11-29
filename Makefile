@@ -124,7 +124,6 @@ OCI_BUILD_ARGS = \
 	--build-arg VERSION=$(VERSION) \
 	--build-arg 'IMAGE_TITLE=$(IMAGE_TITLE)' \
 	--build-arg 'IMAGE_DESCRIPTION=$(IMAGE_DESCRIPTION)' \
-	--build-arg 'IMAGE_SOURCE=$(IMAGE_SOURCE)' \
 	--build-arg 'IMAGE_URL=$(IMAGE_SOURCE)' \
 	--build-arg 'IMAGE_DOCUMENTATION=$(IMAGE_DOCUMENTATION)' \
 	--build-arg 'IMAGE_LICENSES=$(IMAGE_LICENSES)' \
@@ -142,17 +141,17 @@ OCI_INDEX_ANNOTATIONS = \
 
 .PHONY: docker-build
 docker-build: ## Build $(IMG) for $(PLATFORM) and load it into the local docker.
-	docker buildx build --platform $(PLATFORM) $(OCI_BUILD_ARGS) -f Dockerfile.authenticator -t $(IMG) --load .
+	docker buildx build --platform $(PLATFORM) $(OCI_BUILD_ARGS) -f Dockerfile -t $(IMG) --load .
 
 .PHONY: docker-push
 docker-push: ## Build $(IMG) for $(PLATFORM) and push it.
-	docker buildx build --platform $(PLATFORM) $(OCI_BUILD_ARGS) -f Dockerfile.authenticator -t $(IMG) --push .
+	docker buildx build --platform $(PLATFORM) $(OCI_BUILD_ARGS) -f Dockerfile -t $(IMG) --push .
 
 # A multi-platform build cannot load into the local docker, so this pushes. It
 # needs a docker-container buildx builder (docker buildx create --use).
 .PHONY: docker-buildx
 docker-buildx: ## Build $(IMG) for $(PLATFORMS) and push the image index.
-	docker buildx build --platform $(PLATFORMS) $(OCI_BUILD_ARGS) $(OCI_INDEX_ANNOTATIONS) -f Dockerfile.authenticator -t $(IMG) --push .
+	docker buildx build --platform $(PLATFORMS) $(OCI_BUILD_ARGS) $(OCI_INDEX_ANNOTATIONS) -f Dockerfile -t $(IMG) --push .
 
 ##@ Deployment
 

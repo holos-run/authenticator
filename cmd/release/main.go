@@ -13,7 +13,7 @@
 //  2. reads the commit checked out in the working tree, and refuses it if it
 //     is not -commit when -commit is given;
 //  3. refuses the version if the tag already exists on -remote;
-//  4. builds Dockerfile.authenticator for every -platforms entry with docker
+//  4. builds the Dockerfile for every -platforms entry with docker
 //     buildx and pushes <image>:<version>, with the version stamped into the
 //     binary and the OCI metadata on each image and on the index;
 //  5. resolves the pushed tag in the registry, checks it is an index holding
@@ -95,7 +95,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&o.commit, "commit", "", "the full commit SHA the release must be built from, such as $GITHUB_SHA (default: whatever is checked out)")
 	fs.StringVar(&o.ref, "ref", "", "the ref the run was started from, such as $GITHUB_REF; checked against -allowed-ref when given")
 	fs.StringVar(&o.allowedRef, "allowed-ref", "refs/heads/main", "the only ref a release may be made from, when -ref is given")
-	fs.StringVar(&o.dockerfile, "dockerfile", "Dockerfile.authenticator", "the Dockerfile to build, relative to the working directory")
+	fs.StringVar(&o.dockerfile, "dockerfile", "Dockerfile", "the Dockerfile to build, relative to the working directory")
 	fs.StringVar(&o.out, "out", "", "file to write the result to as JSON (default: none)")
 	fs.BoolVar(&o.skipTag, "skip-tag", false, "push the image but not the git tag, for a test against a local registry")
 	if err := fs.Parse(args); err != nil {

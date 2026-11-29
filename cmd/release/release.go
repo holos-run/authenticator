@@ -162,9 +162,12 @@ func build(ctx context.Context, x *executor, o *options, commit string) (string,
 		"--build-arg", "VERSION=" + o.version,
 	}
 	for _, md := range imageMetadata {
-		args = append(args,
-			"--build-arg", "IMAGE_"+strings.ToUpper(md.key)+"="+md.value,
-			"--annotation", "index:org.opencontainers.image."+md.key+"="+md.value)
+		// The Dockerfile writes the source label itself, so it takes no
+		// build argument for it.
+		if md.key != "source" {
+			args = append(args, "--build-arg", "IMAGE_"+strings.ToUpper(md.key)+"="+md.value)
+		}
+		args = append(args, "--annotation", "index:org.opencontainers.image."+md.key+"="+md.value)
 	}
 	args = append(args,
 		"--annotation", "index:org.opencontainers.image.version="+o.version,

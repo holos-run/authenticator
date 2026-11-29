@@ -42,11 +42,11 @@ FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb3
 # OCI image metadata. These labels stamp each per-platform image config; the
 # multi-arch index gets the same values as buildx annotations, which is what
 # ghcr.io shows for a multi-arch package. The Makefile and cmd/release pass
-# them; they default empty.
+# them; they default empty, except the source, which every build carries so
+# ghcr.io links the package to this repository.
 ARG VERSION=dev
 ARG IMAGE_TITLE=
 ARG IMAGE_DESCRIPTION=
-ARG IMAGE_SOURCE=
 ARG IMAGE_URL=
 ARG IMAGE_DOCUMENTATION=
 ARG IMAGE_LICENSES=
@@ -57,7 +57,7 @@ USER 65532:65532
 
 LABEL org.opencontainers.image.title="${IMAGE_TITLE}" \
       org.opencontainers.image.description="${IMAGE_DESCRIPTION}" \
-      org.opencontainers.image.source="${IMAGE_SOURCE}" \
+      org.opencontainers.image.source="https://github.com/holos-run/authenticator" \
       org.opencontainers.image.url="${IMAGE_URL}" \
       org.opencontainers.image.documentation="${IMAGE_DOCUMENTATION}" \
       org.opencontainers.image.licenses="${IMAGE_LICENSES}" \
