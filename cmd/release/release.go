@@ -108,10 +108,11 @@ func release(ctx context.Context, x *executor, o *options) (*result, error) {
 	if o.commit != "" && commit != o.commit {
 		return nil, fmt.Errorf("the working tree is at %s, not the dispatched %s", commit, o.commit)
 	}
-	if status, err := x.output(ctx, "git", "status", "--porcelain", "--untracked-files=no"); err != nil {
+	// Untracked files count too: they would enter the build context.
+	if status, err := x.output(ctx, "git", "status", "--porcelain", "--untracked-files=all"); err != nil {
 		return nil, err
 	} else if len(bytes.TrimSpace(status)) > 0 {
-		return nil, fmt.Errorf("the working tree has uncommitted changes:\n%s", status)
+		return nil, fmt.Errorf("the working tree has uncommitted or untracked files:\n%s", status)
 	}
 
 	var tag *tagInfo

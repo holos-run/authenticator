@@ -121,8 +121,8 @@ func verifyTag(ctx context.Context, x *executor, tag, commit, signersDir string)
 	case h.object != commit:
 		return nil, fmt.Errorf("tag %s points at %s, not the dispatched commit %s", tag, h.object, commit)
 	}
-	if !bytes.Contains(raw, []byte("\n-----BEGIN PGP SIGNATURE-----")) {
-		return nil, fmt.Errorf("tag %s is not signed; a release tag is made with git tag -s", tag)
+	if err := checkSignatureBlock(raw); err != nil {
+		return nil, fmt.Errorf("tag %s %w", tag, err)
 	}
 
 	home, err := os.MkdirTemp("", "release-gnupg-")
@@ -148,6 +148,8 @@ func verifyTag(ctx context.Context, x *executor, tag, commit, signersDir string)
 		"-c", "gpg.format=openpgp",
 		"-c", "gpg.program=gpg",
 		"-c", "gpg.openpgp.program=gpg",
+		"-c", "gpg.x509.program=false",
+		"-c", "gpg.ssh.program=false",
 		"-c", "gpg.minTrustLevel=undefined",
 		"verify-tag", "--raw", object)
 	signer, err := validSigner(status, allowed)
@@ -158,6 +160,32 @@ func verifyTag(ctx context.Context, x *executor, tag, commit, signersDir string)
 		return nil, fmt.Errorf("tag %s: %w", tag, verr)
 	}
 	return &tagInfo{Name: tag, Object: object, Commit: commit, Signer: signer}, nil
+}
+
+// checkSignatureBlock requires a raw tag object to end in one OpenPGP
+// signature: the last line starting "-----BEGIN " must be the PGP signature's,
+// the block git hands to gpg, and no x509 or SSH signature block may appear
+// anywhere, so git never dispatches the tag to another verifier.
+func checkSignatureBlock(raw []byte) error {
+	const pgp = "-----BEGIN PGP SIGNATURE-----"
+	last := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		switch line {
+		case "-----BEGIN SIGNED MESSAGE-----", "-----BEGIN SSH SIGNATURE-----":
+			return fmt.Errorf("carries a %s block; a release tag carries only an OpenPGP signature, made with git tag -s", strings.Trim(line, "- "))
+		}
+		if strings.HasPrefix(line, "-----BEGIN ") {
+			last = line
+		}
+	}
+	switch last {
+	case pgp:
+		return nil
+	case "":
+		return errors.New("is not signed; a release tag is made with git tag -s")
+	default:
+		return fmt.Errorf("ends in a %q block, not an OpenPGP signature; a release tag is made with git tag -s", last)
+	}
 }
 
 type tagHeader struct{ object, typ, tag string }
@@ -211,6 +239,9 @@ func importSigners(ctx context.Context, x *executor, home, dir string) (map[stri
 		fprs := primaryFingerprints(shown)
 		if len(fprs) != 1 {
 			return nil, fmt.Errorf("release signer %s holds %d primary keys, want 1", e.Name(), len(fprs))
+		}
+		if !reFingerprint.MatchString(fprs[0]) {
+			return nil, fmt.Errorf("release signer %s holds key %s, which is not a v4 key with a 40-hex fingerprint", e.Name(), fprs[0])
 		}
 		if !strings.HasSuffix(fprs[0], m[1]) {
 			return nil, fmt.Errorf("release signer %s holds key %s, whose long key ID is not %s", e.Name(), fprs[0], m[1])
@@ -276,9 +307,10 @@ func validSigner(status []byte, allowed map[string]bool) (string, error) {
 			good = true
 		case "VALIDSIG":
 			// VALIDSIG <fpr> <date> <timestamp> <expire> <version>
-			// <reserved> <pubkey-algo> <hash-algo> <class> <primary-fpr>
-			if len(fields) < 12 || !reFingerprint.MatchString(fields[11]) {
-				return "", fmt.Errorf("a VALIDSIG line without a primary-key fingerprint: %s", line)
+			// <reserved> <pubkey-algo> <hash-algo> <class> <primary-fpr>:
+			// exactly ten arguments, and only v4 (40-hex) fingerprints.
+			if len(fields) != 12 || !reFingerprint.MatchString(fields[11]) {
+				return "", fmt.Errorf("a VALIDSIG line that is not ten fields ending in a v4 primary-key fingerprint: %s", line)
 			}
 			signers = append(signers, fields[11])
 		case "ERRSIG", "NO_PUBKEY":

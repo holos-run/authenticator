@@ -45,10 +45,15 @@ the reconciler. Read the one for the directory you change.
   a comment, every workflow starts from `permissions: {}`, and every checkout
   sets `persist-credentials: false`. Workflow behaviour belongs in a Go program,
   not in YAML.
-- A release is a signed, annotated tag `vX.Y.Z` a maintainer pushes on the head
-  of `main`, then the Release workflow dispatched with that version; the
-  workflow verifies the tag and never creates one. It accepts only a signature
-  by a key in `.github/release-signers/<long key ID>.asc`. Never move, delete
-  or re-push a release tag, and never commit a private key, not even a test
-  one: the tests generate theirs.
+- A release is a signed, annotated tag `vX.Y.Z` a maintainer pushes on a
+  reviewed commit that is the head of `main`, then the Release workflow
+  dispatched with that version; the workflow verifies the tag and never creates
+  one. It accepts only an OpenPGP signature by a v4 key in
+  `.github/release-signers/<long key ID>.asc`; a signer is retired by deleting
+  its file. Never move, delete or re-push a release tag, and never commit a
+  private key, not even a test one: the tests generate theirs.
+- `main`'s protection is the release trust root: the signers, `cmd/release`
+  and the workflow come from the dispatched commit. Treat a change to
+  `.github/release-signers/`, `.github/workflows/` or `cmd/release/` as a
+  change to who may release.
 - Commit with `git commit -s`: every commit needs a DCO sign-off.

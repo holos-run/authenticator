@@ -116,6 +116,42 @@ func TestCheckReleaseTag(t *testing.T) {
 	// A signed tag of the signed tag v1.0.0: it peels to the commit, but
 	// does not point at it.
 	signed(listed, "v1.0.7", "v1.0.0")
+	// A tag signed by a listed key that had expired when it is checked: the
+	// key is made and the tag signed at a faked time in 2020, and the key
+	// expired a day later.
+	past := gnupgHome(t)
+	if err := os.WriteFile(filepath.Join(past, "gpg.conf"), []byte("faked-system-time 20200101T000000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, "", "gpg", "--homedir", past, "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+		"--quick-gen-key", "Release Test <expired@example.test>", "ed25519", "sign", "1d")
+	expired := primaryFingerprints([]byte(sh(t, "", "gpg", "--homedir", past, "--batch", "--with-colons", "--list-keys", "<expired@example.test>")))[0]
+	exportKey(t, past, expired, filepath.Join(signers, expired[24:]+".asc"))
+	sh(t, origin, "env", "GNUPGHOME="+past, "git", "-c", "gpg.program=gpg", "tag", "-s", "-u", expired, "-m", "v1.0.8", "v1.0.8", commit)
+	// Tags signed another way than OpenPGP, or carrying another block: an
+	// x509-looking tag, a PGP signature with an SSH block after it, and,
+	// when ssh-keygen is here, a real SSH-signed tag.
+	mktag := func(tag, trailer string) {
+		obj := "object " + commit + "\ntype commit\ntag " + tag + "\ntagger Release Test <release@example.test> 1795000000 +0000\n\n" + tag + "\n" + trailer
+		cmd := exec.Command("git", "mktag")
+		cmd.Dir, cmd.Stdin = origin, strings.NewReader(obj)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git mktag %s: %v", tag, err)
+		}
+		sh(t, origin, "git", "update-ref", "refs/tags/"+tag, strings.TrimSpace(string(out)))
+	}
+	mktag("v1.1.0", "-----BEGIN SIGNED MESSAGE-----\nMIIB\n-----END SIGNED MESSAGE-----\n")
+	pgpBlock := sh(t, origin, "git", "cat-file", "tag", "v1.0.0")
+	pgpBlock = pgpBlock[strings.Index(pgpBlock, "-----BEGIN PGP SIGNATURE-----"):] + "\n"
+	mktag("v1.1.1", pgpBlock+"-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n-----END SSH SIGNATURE-----\n")
+	haveSSH := false
+	if _, err := exec.LookPath("ssh-keygen"); err == nil {
+		key := filepath.Join(t.TempDir(), "id_ed25519")
+		sh(t, "", "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "release@example.test", "-f", key)
+		sh(t, origin, "git", "-c", "gpg.format=ssh", "-c", "user.signingkey="+key, "tag", "-s", "-m", "v1.1.2", "v1.1.2", commit)
+		haveSSH = true
+	}
 
 	// The workflow's checkout: shallow, no tags.
 	work := filepath.Join(t.TempDir(), "work")
@@ -137,6 +173,12 @@ func TestCheckReleaseTag(t *testing.T) {
 		{name: "ref and tag names differ", tag: "v1.0.5", wantErr: `holds a tag object named "v1.0.9"`},
 		{name: "missing", tag: "v1.0.6", wantErr: "does not exist"},
 		{name: "tag of a tag", tag: "v1.0.7", wantErr: "tags a tag, not a commit"},
+		{name: "signed by an expired listed key", tag: "v1.0.8", wantErr: "EXPKEYSIG"},
+		{name: "x509-looking", tag: "v1.1.0", wantErr: "SIGNED MESSAGE block"},
+		{name: "PGP then SSH block", tag: "v1.1.1", wantErr: "SSH SIGNATURE block"},
+	}
+	if haveSSH {
+		tests = append(tests, struct{ name, tag, wantErr string }{name: "SSH-signed", tag: "v1.1.2", wantErr: "SSH SIGNATURE block"})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -272,7 +314,9 @@ func TestValidSigner(t *testing.T) {
 		{name: "VALIDSIG alone", status: valid(fpr, fpr), wantErr: "no good signature"},
 		{name: "unlisted primary", status: good + valid(fpr, another), wantErr: "not a release signer"},
 		{name: "listed signing key, unlisted primary", status: good + valid(fpr, another), wantErr: another},
-		{name: "no primary field", status: good + "[GNUPG:] VALIDSIG " + fpr + " 2026-11-28 1795000000 0 4 0 22 10 00\n", wantErr: "without a primary-key fingerprint"},
+		{name: "no primary field", status: good + "[GNUPG:] VALIDSIG " + fpr + " 2026-11-28 1795000000 0 4 0 22 10 00\n", wantErr: "not ten fields"},
+		{name: "extra VALIDSIG field", status: good + strings.TrimSuffix(valid(fpr, fpr), "\n") + " extra\n", wantErr: "not ten fields"},
+		{name: "v5 fingerprint", status: good + valid(fpr, strings.Repeat("A", 64)), wantErr: "not ten fields"},
 		{name: "bad", status: "[GNUPG:] BADSIG 7716CCA9F8F7BE25 Release Test\n", wantErr: "does not verify: BADSIG"},
 		{name: "expired key", status: "[GNUPG:] EXPKEYSIG 7716CCA9F8F7BE25 Release Test\n" + valid(fpr, fpr), wantErr: "EXPKEYSIG"},
 		{name: "revoked key", status: "[GNUPG:] REVKEYSIG 7716CCA9F8F7BE25 Release Test\n" + good + valid(fpr, fpr), wantErr: "REVKEYSIG"},
@@ -291,6 +335,35 @@ func TestValidSigner(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("validSigner = %q, %v; want an error containing %q", got, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestCheckSignatureBlock(t *testing.T) {
+	head := "object " + strings.Repeat("a", 40) + "\ntype commit\ntag v1.0.0\ntagger T <t@example.test> 1795000000 +0000\n\nv1.0.0\n"
+	pgp := "-----BEGIN PGP SIGNATURE-----\n\niHUE\n-----END PGP SIGNATURE-----\n"
+	tests := []struct {
+		name, raw, wantErr string
+	}{
+		{name: "PGP", raw: head + pgp},
+		{name: "unsigned", raw: head, wantErr: "is not signed"},
+		{name: "PGP message", raw: head + "-----BEGIN PGP MESSAGE-----\nx\n-----END PGP MESSAGE-----\n", wantErr: "not an OpenPGP signature"},
+		{name: "PGP then another block", raw: head + pgp + "-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n", wantErr: "not an OpenPGP signature"},
+		{name: "x509", raw: head + "-----BEGIN SIGNED MESSAGE-----\nx\n-----END SIGNED MESSAGE-----\n", wantErr: "SIGNED MESSAGE"},
+		{name: "SSH before PGP", raw: head + "-----BEGIN SSH SIGNATURE-----\nx\n-----END SSH SIGNATURE-----\n" + pgp, wantErr: "SSH SIGNATURE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkSignatureBlock([]byte(tt.raw))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkSignatureBlock = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("checkSignatureBlock = %v, want an error containing %q", err, tt.wantErr)
 			}
 		})
 	}

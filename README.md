@@ -88,44 +88,67 @@ generated CRD or RBAC is not current.
 ## Release
 
 A maintainer tags the release, then the dispatch-only **Release** workflow
-publishes it. The tag goes on the head of `main`, the commit the workflow is
-dispatched at:
+publishes it. The tag goes on a commit you have reviewed, which must be the
+head of `main` when the workflow is dispatched:
 
 ```sh
-git fetch origin
-git tag -s vX.Y.Z -m vX.Y.Z origin/main
+git fetch origin && git log -1 origin/main
+git tag -s vX.Y.Z -m vX.Y.Z <sha>
 git push origin vX.Y.Z
 gh workflow run release.yaml --repo holos-run/authenticator --ref main -f version=vX.Y.Z
 ```
 
 The workflow's logic is `cmd/release`. It refuses a version that is not
-`vX.Y.Z` and a run from any ref but `main`. It fetches the tag and refuses it
-unless it is an annotated tag named `vX.Y.Z` pointing at the dispatched commit,
-with an OpenPGP signature that `git verify-tag` checks against a temporary
-keyring holding only the keys in `.github/release-signers`; the good
-signature's primary-key fingerprint must be one of them. It refuses a version
-whose image is already published, builds and pushes the multi-arch image, and
-the workflow then attests the image's digest. The workflow reads the
-repository and never writes to it. See `.github/workflows/release.yaml`.
+`vX.Y.Z`, a run from any ref but `main`, and a working tree with uncommitted or
+untracked files. It fetches the tag and refuses it unless it is an annotated
+tag named `vX.Y.Z` pointing at the dispatched commit, whose only signature
+block is an OpenPGP signature, which `git verify-tag` checks against a
+temporary keyring holding only the keys in `.github/release-signers`; the good
+signature's primary-key fingerprint must be one of them. A bad signature, or
+one by an expired or revoked key, is refused. It refuses a version whose image
+is already published, builds and pushes the multi-arch image, and the workflow
+then attests the image's digest. The workflow reads the repository and never
+writes to it. See `.github/workflows/release.yaml`.
 
 If `main` moved after you tagged, the dispatched commit is not the tagged one
 and the release is refused; since a release tag cannot be moved, release the
 next version on the new head instead.
 
+### Release signers
+
 To add a release signer, open a pull request adding the public key, exported
 with `gpg --armor --export <fingerprint>`, as
 `.github/release-signers/<long key ID>.asc`; the file holds one primary key
-and is named for its last 16 hex digits.
+and is named for its last 16 hex digits. Only v4 keys, with 40-hex
+fingerprints, are accepted.
+
+A signer's key is exactly what its file in the tree says: the workflow fetches
+no keys and consults no keyserver, so a revocation published elsewhere is not
+seen. To retire a signer, delete its file in a pull request; to revoke a key,
+replace its file with the export that carries the revocation.
 
 ### Repository protection
 
-The repository carries two rulesets:
+The allow-list, `cmd/release` and the workflow all come from the dispatched
+commit on `main`, so protection of `main` is the real trust root: whoever can
+change `main` can change who may sign a release.
+
+The repository carries these rulesets, applied right after the change that
+introduced signed tags merged:
 
 - `main` takes changes only through pull requests, with the CI workflow's `Go`
-  check passing.
-- Tags `v*` can be created only by maintainers (repository admins), and can
-  never be updated or deleted, by anyone. A released version always names the
-  commit it was built from.
+  check passing; admins may bypass. No approving review is required: the
+  repository has a single maintainer, who cannot approve their own pull
+  request.
+- Tags `v*` can be created only by maintainers (repository admins, by
+  bypass). A second ruleset restricts updates and deletions of `v*` tags with
+  no bypass for anyone, so a released version always names the commit it was
+  built from.
+
+Before a second person gets write access, `main` must also require an
+approving review, with a `CODEOWNERS` file naming the maintainers for
+`.github/release-signers/`, `.github/workflows/` and `cmd/release/` and code
+owner review required.
 
 Releases up to v0.22.0 had lightweight, unsigned tags pushed by the workflow;
 from the next release every tag is signed.

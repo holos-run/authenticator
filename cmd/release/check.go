@@ -39,6 +39,8 @@ func checkImage(image string) error {
 
 // isNotFound reports whether docker buildx imagetools inspect failed because
 // the registry has no such tag, which it reports as "ERROR: <ref>: not found".
+// The workflow pins buildx, so that wording does not change underneath it;
+// anything else is a failed lookup, and the release stops.
 func isNotFound(stderr []byte, ref string) bool {
 	for _, line := range strings.Split(string(stderr), "\n") {
 		if strings.TrimSpace(line) == "ERROR: "+ref+": not found" {
