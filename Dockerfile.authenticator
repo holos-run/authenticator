@@ -1,39 +1,35 @@
-# Build the holos-authenticator binary (ADR-23). Two stages: a golang builder
-# that cross-compiles a static binary, and a distroless non-root runtime. This
-# mirrors the sibling Dockerfile.controller; the authenticator has no UI and no
-# cgo, so there is no Node/UI stage.
-# Pin the builder to the native build platform (BUILDPLATFORM) and let the Go
-# toolchain cross-compile to the requested TARGETOS/TARGETARCH so the same
-# Dockerfile builds linux/arm64 (the Apple Silicon k3d cluster) from any host.
-FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+# Build the holos-authenticator image. Two stages: a golang builder that
+# cross-compiles a static binary, and a distroless non-root runtime. The
+# authenticator has no UI and no cgo, so there is no other stage.
+#
+# Both base images are public and pinned by digest, so a release rebuilds from
+# exactly the same bases until someone moves the pins on purpose.
+#
+# The builder runs on the native build platform (BUILDPLATFORM) and the Go
+# toolchain cross-compiles to TARGETOS/TARGETARCH, so one Dockerfile builds
+# linux/amd64 and linux/arm64 without emulation.
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.11@sha256:6e59e17a20f13c102e49d82dffab66d41cffe6c266b225d82794328aea859ab5 AS build
 ARG TARGETOS
 ARG TARGETARCH
-# VERSION is the build version stamped into the binary (mirrors
-# `make authenticator-build`); the authenticator logs it once at manager startup.
-# The build context excludes .git, so the Makefile authenticator docker targets
-# pass it through as --build-arg VERSION=$(VERSION); it defaults to "dev"
-# otherwise.
+# VERSION is stamped into the binary, which logs it once at manager startup.
+# The build context excludes .git, so `make docker-build` passes
+# it as --build-arg VERSION=...; it defaults to "dev" otherwise.
 ARG VERSION=dev
 
 WORKDIR /workspace
-# Copy the Go module manifests and download dependencies first so this layer is
-# cached unless go.mod/go.sum change.
+# Download dependencies first so this layer stays cached unless go.mod or
+# go.sum change.
 COPY go.mod go.mod
 COPY go.sum go.sum
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
-# Copy the source. cmd/holos-authenticator is the manager entrypoint; api/ and
-# internal/ are copied so the build sees every package it imports (the
-# authenticator.holos.run API group lands under api/ in a later phase).
-COPY cmd/ cmd/
+# cmd/holos-authenticator is the manager entrypoint, api/ holds the API types it
+# registers and internal/ the authorizer and the Backend reconciler.
+COPY cmd/holos-authenticator/ cmd/holos-authenticator/
 COPY api/ api/
 COPY internal/ internal/
 
-# Build a static, trimmed binary. CGO is disabled for a small, portable image;
-# TARGETOS/TARGETARCH (set by buildx, defaulting to linux) drive
-# cross-compilation so the same Dockerfile builds linux/arm64 on Apple Silicon
-# and linux/amd64 elsewhere.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
@@ -41,17 +37,12 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -ldflags "-X main.version=${VERSION}" \
     -o /holos-authenticator ./cmd/holos-authenticator
 
-# Use distroless as the minimal base image to package the binary.
 # https://github.com/GoogleContainerTools/distroless
-FROM gcr.io/distroless/static:nonroot
-# OCI image metadata (org.opencontainers.image.*) is single-sourced in
-# Makefile.authenticator and threaded in as --build-args (see
-# $(call oci-build-args,AUTHENTICATOR)); VERSION carries the git-describe version
-# the same way. These LABELs stamp the per-platform image config — what Quay and
-# a single-arch ghcr package render. A MULTI-ARCH ghcr package instead reads
-# these from the image INDEX, which the authenticator-docker-buildx target stamps
-# with buildx --annotation. Values default empty; the sanctioned build path is
-# always the Makefile (as with VERSION=dev).
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+# OCI image metadata. These labels stamp each per-platform image config; the
+# multi-arch index gets the same values as buildx annotations, which is what
+# ghcr.io shows for a multi-arch package. The Makefile passes them; they
+# default empty.
 ARG VERSION=dev
 ARG IMAGE_TITLE=
 ARG IMAGE_DESCRIPTION=
