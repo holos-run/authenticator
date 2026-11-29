@@ -36,7 +36,7 @@ var shared *testEnv
 // config/crd/holos-authenticator/bases, registers the scheme, and builds a
 // client. When KUBEBUILDER_ASSETS is unset the package is skipped cleanly (exit
 // 0 with no tests run) so the repo-wide `go test ./...` stays green — the
-// envtest-backed reconcile tests run under `make authenticator-test` with the
+// envtest-backed reconcile tests run under `make test` with the
 // control-plane binaries provisioned.
 func TestMain(m *testing.M) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 
 	cfg, err := env.Start()
 	if err != nil {
-		panic("starting envtest (is KUBEBUILDER_ASSETS set? run via `make authenticator-test`): " + err.Error())
+		panic("starting envtest (is KUBEBUILDER_ASSETS set? run via `make test`): " + err.Error())
 	}
 
 	if err := authenticatorv1alpha1.AddToScheme(scheme.Scheme); err != nil {

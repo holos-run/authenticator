@@ -52,11 +52,11 @@ func (w *countingSubResourceWriter) Create(ctx context.Context, obj client.Objec
 
 // requireEnvtest skips the test cleanly when the envtest control plane was not
 // provisioned (KUBEBUILDER_ASSETS unset), so `go test ./...` stays green and the
-// minting tests run only under `make authenticator-test`.
+// minting tests run only under `make test`.
 func requireEnvtest(t *testing.T) *sharedEnv {
 	t.Helper()
 	if envtestShared == nil {
-		t.Skip("envtest control plane not provisioned (KUBEBUILDER_ASSETS unset); run via `make authenticator-test`")
+		t.Skip("envtest control plane not provisioned (KUBEBUILDER_ASSETS unset); run via `make test`")
 	}
 	return envtestShared
 }

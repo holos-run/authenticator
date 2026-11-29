@@ -39,7 +39,7 @@ import (
 // RBAC the authenticator needs: leader-election leases and event recording, plus
 // read/status access to the authenticator.holos.run Backend CRs the reconciler
 // watches. These markers generate the authenticator's own RBAC role
-// (holos-authenticator-role) via `make authenticator-manifests`, scoped to the
+// (holos-authenticator-role) via `make manifests`, scoped to the
 // authenticator packages — distinct from the controller's
 // holos-controller-manager-role.
 //
@@ -47,7 +47,7 @@ import (
 // own namespace, not cluster-wide. The Check data path resolves each
 // backend's privileged impersonator credential Secret from the authorizer's
 // namespace via the manager's APIReader. The marker below carries a `namespace`
-// field so `make authenticator-manifests` emits a namespaced Role (not a
+// field so `make manifests` emits a namespaced Role (not a
 // ClusterRole) in the authorizer's namespace — a cluster-wide `secrets` verb
 // would over-grant cluster-wide Secret reads. The
 // config/deploy/holos-authenticator base ships the RoleBinding that binds it to

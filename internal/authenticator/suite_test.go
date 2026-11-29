@@ -33,7 +33,7 @@ var envtestShared *sharedEnv
 // TokenManager tests can mint real ServiceAccount tokens via the TokenRequest API.
 // When KUBEBUILDER_ASSETS is unset it skips control-plane setup (leaving
 // envtestShared nil) so the repo-wide `go test ./...` stays green — the
-// envtest-backed tests run under `make authenticator-test`, which provisions the
+// envtest-backed tests run under `make test`, which provisions the
 // control-plane binaries. The non-envtest tests in this package run regardless.
 func TestMain(m *testing.M) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
@@ -47,7 +47,7 @@ func TestMain(m *testing.M) {
 
 	cfg, err := env.Start()
 	if err != nil {
-		panic("starting envtest (is KUBEBUILDER_ASSETS set? run via `make authenticator-test`): " + err.Error())
+		panic("starting envtest (is KUBEBUILDER_ASSETS set? run via `make test`): " + err.Error())
 	}
 
 	if err := authenticatorv1alpha1.AddToScheme(scheme.Scheme); err != nil {
