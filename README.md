@@ -137,7 +137,8 @@ The repository carries these rulesets, applied right after the change that
 introduced signed tags merged:
 
 - `main` takes changes only through pull requests, with the CI workflow's `Go`
-  check passing; admins may bypass. No approving review is required: the
+  check passing; admins may bypass it only when merging a pull request,
+  never by a direct push. No approving review is required: the
   repository has a single maintainer, who cannot approve their own pull
   request.
 - Tags `v*` can be created only by maintainers (repository admins, by
