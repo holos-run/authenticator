@@ -61,9 +61,10 @@ type GroupGrantSpec struct {
 type GroupGrantStatus struct {
 	// Conditions represent the latest available observations of the grant's
 	// state. Accepted is False when an entry in spec.groups is one the Backend
-	// cannot accept. Ready is True when the named Backend exists and the groups
-	// are part of its allowlist, and False with reason BackendNotFound while the
-	// Backend is missing.
+	// cannot accept. Ready is True when the named Backend exists, is Ready, and
+	// the groups are part of its allowlist; it is False with reason
+	// BackendNotFound while the Backend is missing, and with reason
+	// BackendNotReady while the Backend is not Ready.
 	//
 	// +optional
 	// +listType=map
@@ -97,7 +98,10 @@ type GroupGrant struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   GroupGrantSpec   `json:"spec,omitempty"`
+	// Spec is the Backend the grant names and the groups it adds. Required.
+	//
+	// +required
+	Spec   GroupGrantSpec   `json:"spec"`
 	Status GroupGrantStatus `json:"status,omitempty"`
 }
 

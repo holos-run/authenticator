@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
@@ -42,7 +43,9 @@ type GroupGrantReconciler struct {
 
 // Reconcile sets a GroupGrant's conditions. A grant naming a missing Backend
 // is Accepted but not Ready (BackendNotFound); a grant with an entry the named
-// Backend cannot accept is rejected (InvalidSpec); otherwise it is Ready.
+// Backend cannot accept is rejected (InvalidSpec); a grant whose Backend is
+// not Ready is Accepted but not Ready (BackendNotReady), since its groups reach
+// no request until the Backend serves; otherwise it is Ready.
 func (r *GroupGrantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	grant := &authenticatorv1alpha1.GroupGrant{}
 	if err := r.Get(ctx, req.NamespacedName, grant); err != nil {
@@ -72,6 +75,16 @@ func (r *GroupGrantReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, r.writeStatus(ctx, grant, changed, corev1.EventTypeWarning, ReasonInvalidSpec)
 	}
 
+	// The Backend's own Ready, for the generation it has now. The Backend
+	// watch below enqueues this grant when it changes.
+	if c := meta.FindStatusCondition(backend.Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue || c.ObservedGeneration != backend.Generation {
+		changed := markAccepted(&grant.Status.Conditions, ReasonReconciled, "spec accepted", grant.Generation)
+		changed = markNotReady(&grant.Status.Conditions, ReasonBackendNotReady,
+			fmt.Sprintf("Backend %q is not Ready; the grant has no effect until it is", backend.Name),
+			grant.Generation) || changed
+		return ctrl.Result{}, r.writeStatus(ctx, grant, changed, corev1.EventTypeWarning, ReasonBackendNotReady)
+	}
+
 	message := fmt.Sprintf("groups added to the anyOf allowlist of Backend %q", backend.Name)
 	if len(backend.Spec.GroupMapping.AnyOf) == 0 {
 		message = fmt.Sprintf("Backend %q has no anyOf allowlist and already forwards every mapped group; the grant changes nothing", backend.Name)
@@ -80,15 +93,12 @@ func (r *GroupGrantReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{}, r.writeStatus(ctx, grant, changed, corev1.EventTypeNormal, ReasonReconciled)
 }
 
-// writeStatus emits an event and writes the status subresource when a
-// condition or the observed generation changed, and does nothing otherwise.
-func (r *GroupGrantReconciler) writeStatus(ctx context.Context, grant *authenticatorv1alpha1.GroupGrant, changed bool, eventType, reason string) error {
-	changed = changed || grant.Status.ObservedGeneration != grant.Generation
-	if !changed {
+// writeStatus writes the status subresource when a condition or the observed
+// generation changed, and does nothing otherwise. It emits an Event only for a
+// condition change, and only once the write has succeeded.
+func (r *GroupGrantReconciler) writeStatus(ctx context.Context, grant *authenticatorv1alpha1.GroupGrant, conditionsChanged bool, eventType, reason string) error {
+	if !conditionsChanged && grant.Status.ObservedGeneration == grant.Generation {
 		return nil
-	}
-	if c := meta.FindStatusCondition(grant.Status.Conditions, ConditionReady); c != nil {
-		r.Recorder.Event(grant, eventType, reason, c.Message)
 	}
 	grant.Status.ObservedGeneration = grant.Generation
 	desired := grant.Status.DeepCopy()
@@ -108,11 +118,18 @@ func (r *GroupGrantReconciler) writeStatus(ctx context.Context, grant *authentic
 	if err != nil {
 		return fmt.Errorf("updating GroupGrant status: %w", err)
 	}
+	if conditionsChanged {
+		if c := meta.FindStatusCondition(grant.Status.Conditions, ConditionReady); c != nil {
+			r.Recorder.Event(grant, eventType, reason, c.Message)
+		}
+	}
 	return nil
 }
 
 // SetupWithManager watches GroupGrants, and Backends so a grant's status
-// follows the creation, deletion or separator change of the Backend it names.
+// follows the creation, deletion, readiness or separator change of the Backend
+// it names. The Backend watch has no predicate: the Backend's Ready is a
+// status change.
 func (r *GroupGrantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
 		r.Recorder = mgr.GetEventRecorderFor("groupgrant-controller")

@@ -46,7 +46,8 @@ its own `anyOf` or in the `spec.groups` of any GroupGrant whose
 `spec.backendRef` names it, unless `noneOf` names the group. A grant only
 widens a list that is non-empty; on a Backend with no `anyOf` it changes
 nothing. A grant naming a missing Backend has no effect and reports
-`Ready=False` with reason `BackendNotFound` until that Backend exists. A grant
+`Ready=False` with reason `BackendNotFound` until that Backend exists, and one
+whose Backend is not Ready reports `BackendNotReady`. A grant
 grants nothing by itself: the impersonator credential's RBAC must also permit
 each group. The authorizer reads GroupGrants, like Backends, only in its own
 namespace. `kubectl explain groupgrant.spec` describes the fields.

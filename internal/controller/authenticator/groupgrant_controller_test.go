@@ -9,10 +9,12 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	authenticatorv1alpha1 "go.holos.run/authenticator/api/authenticator/v1alpha1"
 	"go.holos.run/authenticator/internal/authenticator"
@@ -267,15 +269,44 @@ func TestGroupGrantStatus(t *testing.T) {
 		t.Errorf("events on an idempotent reconcile = %v, want none", ev)
 	}
 
-	// The Backend appears, with an allowlist.
+	// The Backend appears, with an allowlist, but is not Ready yet.
 	b := makeBackend(ns, "backend-later", "api-later.example.test")
 	b.Spec.GroupMapping.AnyOf = []string{"/authenticated"}
-	createBackend(ctx, t, b)
+	bkey := createBackend(ctx, t, b)
+	g = run(key)
+	if c := grantCond(g, ConditionAccepted); c.Status != metav1.ConditionTrue {
+		t.Errorf("Accepted = %q, want True", c.Status)
+	}
+	if c := grantCond(g, ConditionReady); c.Status != metav1.ConditionFalse || c.Reason != ReasonBackendNotReady {
+		t.Errorf("Ready = %q/%q, want False/%s", c.Status, c.Reason, ReasonBackendNotReady)
+	}
+	drain(recorder)
+
+	// The Backend becomes Ready, and so does the grant.
+	br, _, _ := newReconciler(discoverOK)
+	if _, err := reconcile(ctx, br, bkey); err != nil {
+		t.Fatalf("reconciling Backend: %v", err)
+	}
 	g = run(key)
 	for _, ct := range []string{ConditionAccepted, ConditionProgrammed, ConditionReady} {
 		if c := grantCond(g, ct); c.Status != metav1.ConditionTrue {
 			t.Errorf("%s = %q, want True", ct, c.Status)
 		}
+	}
+	if ev := drain(recorder); len(ev) != 1 || !strings.Contains(ev[0], ReasonReconciled) {
+		t.Errorf("events = %v, want one %s event", ev, ReasonReconciled)
+	}
+
+	// A stale observedGeneration alone is written back without an Event.
+	g.Status.ObservedGeneration = 0
+	if err := shared.k8sClient.Status().Update(ctx, g); err != nil {
+		t.Fatalf("resetting observedGeneration: %v", err)
+	}
+	if g = run(key); g.Status.ObservedGeneration != g.Generation {
+		t.Errorf("observedGeneration = %d, want %d", g.Status.ObservedGeneration, g.Generation)
+	}
+	if ev := drain(recorder); len(ev) != 0 {
+		t.Errorf("events for an observedGeneration-only change = %v, want none", ev)
 	}
 
 	// An entry with the Backend's separator rejects the grant.
@@ -290,7 +321,9 @@ func TestGroupGrantStatus(t *testing.T) {
 
 	// A Backend with no allowlist: Ready, and the message says why it is inert.
 	open := makeBackend(ns, "backend-open", "api-grant-open.example.test")
-	createBackend(ctx, t, open)
+	if _, err := reconcile(ctx, br, createBackend(ctx, t, open)); err != nil {
+		t.Fatalf("reconciling Backend: %v", err)
+	}
 	okey := createGrant(ctx, t, makeGrant(ns, "project-open", "backend-open", "/projects/a/roles/owner"))
 	g = run(okey)
 	if c := grantCond(g, ConditionReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "changes nothing") {
@@ -368,5 +401,99 @@ func TestGroupGrantCRDBounds(t *testing.T) {
 				t.Fatalf("Create rejected a valid GroupGrant: %v", err)
 			}
 		})
+	}
+}
+
+// TestGrantWatchPredicate asserts the Backend reconciler's GroupGrant watch
+// passes a create, a delete and a spec change, and drops an update that
+// leaves the generation alone, such as the grant's own status write.
+func TestGrantWatchPredicate(t *testing.T) {
+	g := makeGrant("ns", "g", "backend", "/projects/a/roles/owner")
+	g.Generation = 1
+	status := g.DeepCopy()
+	status.Status.ObservedGeneration = 1
+	spec := g.DeepCopy()
+	spec.Generation = 2
+
+	if !grantWatchPredicate.Create(event.CreateEvent{Object: g}) {
+		t.Errorf("Create dropped")
+	}
+	if !grantWatchPredicate.Delete(event.DeleteEvent{Object: g}) {
+		t.Errorf("Delete dropped")
+	}
+	if grantWatchPredicate.Update(event.UpdateEvent{ObjectOld: g, ObjectNew: status}) {
+		t.Errorf("status-only Update passed; want it dropped")
+	}
+	if !grantWatchPredicate.Update(event.UpdateEvent{ObjectOld: g, ObjectNew: spec}) {
+		t.Errorf("spec Update dropped")
+	}
+}
+
+// TestReconcileDiscoveryFailureKeepsEntry asserts a failed discovery does not
+// drop a working Store entry when an earlier discovery for the same issuer,
+// client and CA succeeded: the entry is rebuilt with the earlier verifier, so
+// a grant added meanwhile still applies, and the Backend reports the failure
+// and requeues. A changed issuer has no earlier verifier, so the entry goes.
+func TestReconcileDiscoveryFailureKeepsEntry(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	ok := discoverGroups("/authenticated", "/projects/a/roles/owner")
+	r, store, _ := newReconciler(ok)
+	b := makeBackend(ns, "backend-flaky", "api-flaky.example.test")
+	b.Spec.GroupMapping.AnyOf = []string{"/authenticated"}
+	key := createBackend(ctx, t, b)
+	if _, err := reconcile(ctx, r, key); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	createGrant(ctx, t, makeGrant(ns, "project-a", "backend-flaky", "/projects/a/roles/owner"))
+	r.Discover = func(context.Context, string, string, []byte) (authenticator.TokenVerifier, error) {
+		return nil, fmt.Errorf("issuer unreachable")
+	}
+	if _, err := reconcile(ctx, r, key); err == nil {
+		t.Fatalf("reconcile = nil error, want a requeue error on discovery failure")
+	}
+	if reason := condReason(getBackend(ctx, t, key), ConditionReady); reason != ReasonDiscoveryFailed {
+		t.Errorf("Ready reason = %q, want %q", reason, ReasonDiscoveryFailed)
+	}
+	entry, found := store.Get("api-flaky.example.test")
+	if !found {
+		t.Fatalf("store dropped the entry on a discovery failure with an earlier verifier")
+	}
+	id, err := entry.Authenticator.Authenticate(ctx, "raw-token")
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	if want := []string{"/authenticated", "/projects/a/roles/owner"}; !reflect.DeepEqual(id.Groups, want) {
+		t.Errorf("Groups = %v, want %v (grant not applied with the earlier verifier)", id.Groups, want)
+	}
+
+	// A new issuer: nothing earlier was discovered for it.
+	cur := getBackend(ctx, t, key)
+	cur.Spec.OIDC.IssuerURL = "https://other-issuer.example.test/realms/holos"
+	if err := shared.k8sClient.Update(ctx, cur); err != nil {
+		t.Fatalf("updating Backend: %v", err)
+	}
+	if _, err := reconcile(ctx, r, key); err == nil {
+		t.Fatalf("reconcile = nil error, want a requeue error on discovery failure")
+	}
+	if _, found := store.Get("api-flaky.example.test"); found {
+		t.Errorf("store kept the entry for an issuer never discovered")
+	}
+}
+
+// TestGroupGrantSpecRequired asserts the CRD refuses a GroupGrant with no
+// spec, which the typed client cannot send.
+func TestGroupGrantSpecRequired(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "authenticator.holos.run/v1alpha1",
+		"kind":       "GroupGrant",
+		"metadata":   map[string]any{"namespace": ns, "name": "no-spec"},
+	}}
+	if err := shared.k8sClient.Create(ctx, u); err == nil {
+		t.Fatalf("Create accepted a GroupGrant without spec; want a CRD schema rejection")
 	}
 }
