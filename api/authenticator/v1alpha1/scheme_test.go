@@ -8,7 +8,7 @@ import (
 )
 
 // TestAddToSchemeRegistersKinds verifies that AddToScheme registers the Backend
-// kind (and its List type) under the authenticator.holos.run/v1alpha1
+// and GroupGrant kinds (and their List types) under the authenticator.holos.run/v1alpha1
 // group-version. This is the scaffold's smoke test: it catches an unregistered
 // type before any authorizer depends on the scheme.
 func TestAddToSchemeRegistersKinds(t *testing.T) {
@@ -17,7 +17,7 @@ func TestAddToSchemeRegistersKinds(t *testing.T) {
 		t.Fatalf("AddToScheme: %v", err)
 	}
 
-	for _, kind := range []string{"Backend", "BackendList"} {
+	for _, kind := range []string{"Backend", "BackendList", "GroupGrant", "GroupGrantList"} {
 		gvk := schema.GroupVersionKind{Group: "authenticator.holos.run", Version: "v1alpha1", Kind: kind}
 		if !s.Recognizes(gvk) {
 			t.Errorf("scheme does not recognize %s", gvk)

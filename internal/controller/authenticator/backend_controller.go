@@ -4,17 +4,21 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sync"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	reconcilepkg "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	authenticatorv1alpha1 "go.holos.run/authenticator/api/authenticator/v1alpha1"
@@ -48,6 +52,54 @@ type BackendReconciler struct {
 	// authenticator.DiscoverVerifier; tests override it with a fake that returns a
 	// stub verifier without contacting a live issuer.
 	Discover authenticator.DiscoverFunc
+
+	// verifiers holds, by Backend object key, the verifier of the last
+	// successful OIDC discovery and the issuer, client ID and CA bundle it was
+	// made for. When discovery fails for the same three, the reconciler keeps
+	// serving with that verifier rather than dropping a working Store entry: a
+	// GroupGrant change re-runs the reconcile, and a transient issuer outage
+	// must not then take kubectl down on the replica.
+	verifiersMu sync.Mutex
+	verifiers   map[string]discovered
+}
+
+// discovered is a verifier from a successful OIDC discovery and what it was
+// discovered for.
+type discovered struct {
+	issuerURL string
+	clientID  string
+	caBundle  string
+	verifier  authenticator.TokenVerifier
+}
+
+// rememberVerifier records the verifier of a successful discovery for key.
+func (r *BackendReconciler) rememberVerifier(key string, d discovered) {
+	r.verifiersMu.Lock()
+	defer r.verifiersMu.Unlock()
+	if r.verifiers == nil {
+		r.verifiers = make(map[string]discovered)
+	}
+	r.verifiers[key] = d
+}
+
+// previousVerifier returns the verifier last discovered for key, if it was
+// discovered for the same issuer, client ID and CA bundle as d.
+func (r *BackendReconciler) previousVerifier(key string, d discovered) (authenticator.TokenVerifier, bool) {
+	r.verifiersMu.Lock()
+	defer r.verifiersMu.Unlock()
+	prev, ok := r.verifiers[key]
+	if !ok || prev.issuerURL != d.issuerURL || prev.clientID != d.clientID || prev.caBundle != d.caBundle {
+		return nil, false
+	}
+	return prev.verifier, true
+}
+
+// drop removes key's Store entry and its remembered verifier.
+func (r *BackendReconciler) drop(key string) {
+	r.Store.DeleteByKey(key)
+	r.verifiersMu.Lock()
+	defer r.verifiersMu.Unlock()
+	delete(r.verifiers, key)
 }
 
 // +kubebuilder:rbac:groups=authenticator.holos.run,resources=backends,verbs=get;list;watch
@@ -76,7 +128,7 @@ func (r *BackendReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if apierrors.IsNotFound(err) {
 			// The Backend was deleted. Remove its Store entry by object key — the
 			// Store's reverse index resolves the host the not-found Get cannot read.
-			r.Store.DeleteByKey(req.String())
+			r.drop(req.String())
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -86,7 +138,7 @@ func (r *BackendReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	// finish the delete. No finalizer is registered, so there is no remote cleanup
 	// to gate on.
 	if !backend.DeletionTimestamp.IsZero() {
-		r.Store.DeleteByKey(req.String())
+		r.drop(req.String())
 		return ctrl.Result{}, nil
 	}
 
@@ -111,7 +163,7 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	if err != nil {
 		// A bad CEL expression is an invalid spec: the backend can never become
 		// ready until it is corrected, so remove any stale Store entry and reject.
-		r.Store.DeleteByKey(key)
+		r.drop(key)
 		return r.reject(ctx, backend, ReasonInvalidSpec,
 			fmt.Sprintf("compiling group-mapping CEL expression: %v", err))
 	}
@@ -121,7 +173,7 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	// Backend whose status claims the upstream is valid must not be marked Ready
 	// with a URL the Check path could never dial. Reject as an invalid spec.
 	if err := validateServerURL(backend.Spec.Server.URL); err != nil {
-		r.Store.DeleteByKey(key)
+		r.drop(key)
 		return r.reject(ctx, backend, ReasonInvalidSpec,
 			fmt.Sprintf("invalid spec.server.url: %v", err))
 	}
@@ -137,7 +189,7 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 		groupsSeparator = authenticator.DefaultGroupsSeparator
 	}
 	if err := authenticator.ValidateGroupsSeparator(groupsSeparator); err != nil {
-		r.Store.DeleteByKey(key)
+		r.drop(key)
 		return r.reject(ctx, backend, ReasonInvalidSpec,
 			fmt.Sprintf("invalid spec.groupsHeaderSeparator: %v", err))
 	}
@@ -162,7 +214,7 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	} {
 		for _, g := range list.entries {
 			if err := authenticator.ValidateFilterGroup(g, groupsSeparator); err != nil {
-				r.Store.DeleteByKey(key)
+				r.drop(key)
 				return r.reject(ctx, backend, ReasonInvalidSpec,
 					fmt.Sprintf("invalid spec.groupMapping.%s entry: %v", list.field, err))
 			}
@@ -176,7 +228,7 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	// uniqueness is already enforced by the CRD's listMapKey.
 	for _, m := range backend.Spec.OIDC.Extra {
 		if err := authenticator.ValidateExtraKey(m.Key); err != nil {
-			r.Store.DeleteByKey(key)
+			r.drop(key)
 			return r.reject(ctx, backend, ReasonInvalidSpec,
 				fmt.Sprintf("invalid spec.oidc.extra key: %v", err))
 		}
@@ -190,7 +242,7 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	if backend.Spec.Impersonation != nil {
 		for _, m := range backend.Spec.Impersonation.Extra {
 			if err := authenticator.ValidateExtraKey(m.Key); err != nil {
-				r.Store.DeleteByKey(key)
+				r.drop(key)
 				return r.reject(ctx, backend, ReasonInvalidSpec,
 					fmt.Sprintf("invalid spec.impersonation.extra key: %v", err))
 			}
@@ -210,24 +262,45 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	// Otherwise discovery is a transient operational concern (the issuer may be
 	// temporarily unreachable): Programmed=False, requeued with backoff.
 	var verifier authenticator.TokenVerifier
+	// discoveryErr is set when discovery failed but the verifier of the last
+	// successful one, for the same issuer, client and CA, still serves.
+	var discoveryErr error
 	if len(backend.Spec.OIDC.JWKS) > 0 {
 		verifier, err = authenticator.StaticVerifier(backend.Spec.OIDC.IssuerURL, backend.Spec.OIDC.ClientID, backend.Spec.OIDC.JWKS)
 		if err != nil {
 			// The static JWKS could not yield a verifier: the backend can never become
 			// ready until the spec is corrected, so remove any stale Store entry and
 			// reject (no requeue storm — a spec edit re-triggers the watch).
-			r.Store.DeleteByKey(key)
+			r.drop(key)
 			return r.reject(ctx, backend, ReasonInvalidSpec,
 				fmt.Sprintf("invalid spec.oidc.jwks: %v", err))
 		}
 	} else {
-		verifier, err = r.Discover(ctx, backend.Spec.OIDC.IssuerURL, backend.Spec.OIDC.ClientID, backend.Spec.OIDC.CABundle)
-		if err != nil {
-			// Discovery failed: the backend is not usable. Drop it from the Store so the
-			// Check path stops serving a now-unready backend, mark NotReady, and requeue.
-			r.Store.DeleteByKey(key)
-			return r.fail(ctx, backend, ReasonDiscoveryFailed,
-				fmt.Sprintf("OIDC discovery for issuer %q: %v", backend.Spec.OIDC.IssuerURL, err))
+		want := discovered{
+			issuerURL: backend.Spec.OIDC.IssuerURL,
+			clientID:  backend.Spec.OIDC.ClientID,
+			caBundle:  string(backend.Spec.OIDC.CABundle),
+		}
+		verifier, err = r.Discover(ctx, want.issuerURL, want.clientID, backend.Spec.OIDC.CABundle)
+		if err == nil {
+			want.verifier = verifier
+			r.rememberVerifier(key, want)
+		} else {
+			prev, ok := r.previousVerifier(key, want)
+			if !ok {
+				// Discovery failed and no earlier discovery for this issuer
+				// serves: the backend is not usable. Drop it from the Store so
+				// the Check path stops serving it, mark NotReady, and requeue.
+				r.drop(key)
+				return r.fail(ctx, backend, ReasonDiscoveryFailed,
+					fmt.Sprintf("OIDC discovery for issuer %q: %v", want.issuerURL, err))
+			}
+			// The issuer is unreachable, but nothing it published has
+			// changed in the spec: keep the last verifier, rebuild the rest
+			// of the entry (the group filter among it), report the failure
+			// and requeue.
+			verifier = prev
+			discoveryErr = err
 		}
 	}
 
@@ -279,7 +352,17 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	// its groupsPrefix, or after a custom celExpression — so it composes with both
 	// and has no mutual exclusion with either. Nil when both lists are empty, which
 	// forwards every mapped group (the backward-compatible default).
-	filter := authenticator.NewGroupFilter(backend.Spec.GroupMapping.AnyOf, backend.Spec.GroupMapping.NoneOf)
+	//
+	// The allowlist is the Backend's own anyOf widened by the groups of every
+	// GroupGrant naming it (effectiveAnyOf). A list error is transient: return it
+	// so the request requeues, leaving the previous Store entry in place rather
+	// than serving a filter without the granted groups.
+	grants, err := listGrants(ctx, r.Client, backend.Namespace, backend.Name)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing GroupGrants for Backend %s: %w", key, err)
+	}
+	anyOf := effectiveAnyOf(logger, backend.Spec.GroupMapping.AnyOf, grants, groupsSeparator)
+	filter := authenticator.NewGroupFilter(anyOf, backend.Spec.GroupMapping.NoneOf)
 	entry := &authenticator.Entry{
 		Host:                 backend.Spec.Host,
 		Authenticator:        authenticator.NewAuthenticator(verifier, mapper, backend.Spec.OIDC.UsernameClaim, backend.Spec.OIDC.UsernamePrefix, backend.Spec.OIDC.UIDClaim, backend.Spec.OIDC.Extra, impersonationExtra, filter),
@@ -296,6 +379,10 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 		owner, _ := r.Store.Owner(backend.Spec.Host)
 		return r.fail(ctx, backend, ReasonHostConflict,
 			fmt.Sprintf("host %q is already claimed by another Backend (%s); the lexicographically-smallest Backend key owns a shared host", backend.Spec.Host, owner))
+	}
+	if discoveryErr != nil {
+		return r.fail(ctx, backend, ReasonDiscoveryFailed,
+			fmt.Sprintf("OIDC discovery for issuer %q: %v; serving with the verifier of the last successful discovery", backend.Spec.OIDC.IssuerURL, discoveryErr))
 	}
 
 	return r.succeed(ctx, logger, backend)
@@ -411,6 +498,16 @@ func (r *BackendReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// func lists Backends and returns the requests for those matching the host;
 		// the event source's own object is excluded because For() already enqueues it.
 		Watches(&authenticatorv1alpha1.Backend{}, handler.EnqueueRequestsFromMapFunc(r.backendsSharingHost)).
+		// Re-enqueue the Backend a GroupGrant names, so a grant's create, update or
+		// delete rebuilds that Backend's filter. On an update the map func sees both
+		// the old and the new object, so moving a grant to another Backend
+		// reconciles both.
+		//
+		// Only a create, a delete or a change of spec: a grant's status
+		// write, which the GroupGrant reconciler makes, changes nothing here
+		// and would otherwise re-run discovery for every grant.
+		Watches(&authenticatorv1alpha1.GroupGrant{}, handler.EnqueueRequestsFromMapFunc(backendNamedByGrant),
+			builder.WithPredicates(grantWatchPredicate)).
 		WithOptions(controller.Options{NeedLeaderElection: &runOnEveryReplica}).
 		Complete(r)
 }
@@ -443,6 +540,20 @@ func (r *BackendReconciler) backendsSharingHost(ctx context.Context, obj client.
 		reqs = append(reqs, reconcilepkg.Request{NamespacedName: client.ObjectKeyFromObject(b)})
 	}
 	return reqs
+}
+
+// grantWatchPredicate passes a GroupGrant's create and delete, and an update
+// only when its generation changed, which a status write never does.
+var grantWatchPredicate = predicate.GenerationChangedPredicate{}
+
+// backendNamedByGrant maps a GroupGrant to the Backend its spec.backendRef
+// names.
+func backendNamedByGrant(_ context.Context, obj client.Object) []reconcilepkg.Request {
+	grant, ok := obj.(*authenticatorv1alpha1.GroupGrant)
+	if !ok {
+		return nil
+	}
+	return []reconcilepkg.Request{{NamespacedName: types.NamespacedName{Namespace: grant.Namespace, Name: grant.Spec.BackendRef.Name}}}
 }
 
 // normalizeServiceAccountRef returns a copy of ref with its CRD defaults applied

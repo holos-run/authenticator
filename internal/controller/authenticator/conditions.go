@@ -65,6 +65,14 @@ const (
 	// first-claimant-wins so the active routing for a host is deterministic, rather
 	// than depending on reconcile/delete ordering.
 	ReasonHostConflict = "HostConflict"
+	// ReasonBackendNotFound marks a GroupGrant's Programmed and Ready False
+	// because the Backend its spec.backendRef names does not exist in its
+	// namespace. The grant takes effect once that Backend is created.
+	ReasonBackendNotFound = "BackendNotFound"
+	// ReasonBackendNotReady marks a GroupGrant's Programmed and Ready False
+	// because the Backend it names exists but is not Ready, so its groups
+	// reach no request until the Backend serves.
+	ReasonBackendNotReady = "BackendNotReady"
 )
 
 // setCondition sets a single condition on the supplied condition slice using

@@ -18,4 +18,13 @@ resources:
   kind: Backend
   path: go.holos.run/authenticator/api/authenticator/v1alpha1
   version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: holos.run
+  group: authenticator
+  kind: GroupGrant
+  path: go.holos.run/authenticator/api/authenticator/v1alpha1
+  version: v1alpha1
 version: "3"

@@ -30,7 +30,7 @@ gh attestation verify oci://ghcr.io/holos-run/holos-authenticator:vX.Y.Z --repo 
 
 | Group | Kinds |
 | --- | --- |
-| `authenticator.holos.run/v1alpha1` | `Backend` |
+| `authenticator.holos.run/v1alpha1` | `Backend`, `GroupGrant` |
 
 A `Backend` describes one API server the authorizer fronts: the request Host it
 matches, the upstream server URL and an optional CA bundle, the OIDC issuer and
@@ -38,6 +38,19 @@ client that validate tokens, the claims-to-groups CEL mapping and group filter,
 optional delegated impersonation (`kubectl --as` passthrough), and the
 privileged credential the authorizer presents upstream. `kubectl explain
 backend.spec` describes every field; the types are under `api/`.
+
+A `GroupGrant` adds groups to one Backend's `spec.groupMapping.anyOf`
+allowlist with an object of its own, so each owner of a group can add it
+without editing a shared list. The Backend forwards a mapped group that is in
+its own `anyOf` or in the `spec.groups` of any GroupGrant whose
+`spec.backendRef` names it, unless `noneOf` names the group. A grant only
+widens a list that is non-empty; on a Backend with no `anyOf` it changes
+nothing. A grant naming a missing Backend has no effect and reports
+`Ready=False` with reason `BackendNotFound` until that Backend exists, and one
+whose Backend is not Ready reports `BackendNotReady`. A grant
+grants nothing by itself: the impersonator credential's RBAC must also permit
+each group. The authorizer reads GroupGrants, like Backends, only in its own
+namespace. `kubectl explain groupgrant.spec` describes the fields.
 
 The credential lives in the authorizer's own namespace, never the Backend's:
 either a Secret, `holos-authenticator-backend-creds` by default, read on the
@@ -52,7 +65,8 @@ unreadable credential or an internal error is a Denied response, never OK.
 
 The CRD and the manager are kustomize bases:
 
-- `config/crd` holds the `Backend` CRD, generated from the Go types.
+- `config/crd` holds the `Backend` and `GroupGrant` CRDs, generated from the Go
+  types.
 - `config/deploy` holds the manager Deployment, its ServiceAccounts and RBAC,
   the metrics Service and the gRPC Service on port 9000, in the
   `holos-authenticator` namespace, which must exist first.

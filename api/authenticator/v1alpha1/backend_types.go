@@ -261,6 +261,13 @@ type GroupMapping struct {
 	// user so an operator can see why an access they expected is missing. An entry
 	// present in both AnyOf and NoneOf is excluded; NoneOf takes precedence.
 	//
+	// A GroupGrant in this Backend's namespace that names this Backend in its
+	// spec.backendRef adds its spec.groups to this allowlist, so each owner of a
+	// group can add it with an object of its own rather than an entry here. The
+	// effective allowlist is this list together with the groups of every accepted
+	// GroupGrant naming the Backend. Grants only widen a list that is non-empty:
+	// while this list is empty there is no allowlist and grants change nothing.
+	//
 	// This is unrelated to spec.impersonation.groups, which filters nothing: that
 	// field is the allowlist of actor groups permitted to use delegated
 	// impersonation (the kubectl --as passthrough). When delegated impersonation
