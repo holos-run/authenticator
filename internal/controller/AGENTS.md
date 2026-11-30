@@ -13,6 +13,19 @@ These rules apply to the reconciler under `internal/controller/`.
   envtest tests.
 - **Reference:** `internal/controller/authenticator/backend_controller.go`.
 
+## Group grants
+
+- **Rule:** A Backend's effective `anyOf` is its own list widened by the
+  groups of every GroupGrant naming it; an empty list stays empty, `noneOf`
+  still wins, and a grant with an entry the Backend's separator forbids is
+  skipped whole. The Backend reconciler merges the grants; the GroupGrant
+  reconciler only writes the grant's status and never touches the Store.
+  Grants are read only in the authorizer's namespace, through the namespaced
+  Role.
+- **Check:** Cover the merge, a deleted grant, a missing Backend and an
+  invalid entry in the envtest tests.
+- **Reference:** `internal/controller/authenticator/groupgrant_controller.go`.
+
 ## Status and events
 
 - **Rule:** Set conditions through the helpers in `conditions.go`, stamping

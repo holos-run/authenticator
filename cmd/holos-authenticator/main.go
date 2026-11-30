@@ -82,6 +82,8 @@ import (
 // +kubebuilder:rbac:groups=authenticator.holos.run,resources=backends,verbs=get;list;watch
 // +kubebuilder:rbac:groups=authenticator.holos.run,resources=backends/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups=authenticator.holos.run,resources=backends/finalizers,verbs=update
+// +kubebuilder:rbac:groups=authenticator.holos.run,namespace=holos-authenticator,resources=groupgrants,verbs=get;list;watch
+// +kubebuilder:rbac:groups=authenticator.holos.run,namespace=holos-authenticator,resources=groupgrants/status,verbs=get;patch;update
 
 // version is the build version stamped into the binary at link time with
 // -ldflags "-X main.version=<v>". The Makefile sets it from `git describe`,
@@ -233,6 +235,16 @@ func main() {
 		Store:  store,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to set up Backend reconciler")
+		os.Exit(1)
+	}
+
+	// Register the GroupGrant reconciler: it reports each grant's status. The
+	// Backend reconciler, not this one, merges a grant's groups into the Store
+	// entry of the Backend it names, so this one need not run on every replica.
+	if err := (&authenticatorctrl.GroupGrantReconciler{
+		Client: mgr.GetClient(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to set up GroupGrant reconciler")
 		os.Exit(1)
 	}
 

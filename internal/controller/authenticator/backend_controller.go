@@ -8,6 +8,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -279,7 +280,17 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	// its groupsPrefix, or after a custom celExpression — so it composes with both
 	// and has no mutual exclusion with either. Nil when both lists are empty, which
 	// forwards every mapped group (the backward-compatible default).
-	filter := authenticator.NewGroupFilter(backend.Spec.GroupMapping.AnyOf, backend.Spec.GroupMapping.NoneOf)
+	//
+	// The allowlist is the Backend's own anyOf widened by the groups of every
+	// GroupGrant naming it (effectiveAnyOf). A list error is transient: return it
+	// so the request requeues, leaving the previous Store entry in place rather
+	// than serving a filter without the granted groups.
+	grants, err := listGrants(ctx, r.Client, backend.Namespace, backend.Name)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing GroupGrants for Backend %s: %w", key, err)
+	}
+	anyOf := effectiveAnyOf(logger, backend.Spec.GroupMapping.AnyOf, grants, groupsSeparator)
+	filter := authenticator.NewGroupFilter(anyOf, backend.Spec.GroupMapping.NoneOf)
 	entry := &authenticator.Entry{
 		Host:                 backend.Spec.Host,
 		Authenticator:        authenticator.NewAuthenticator(verifier, mapper, backend.Spec.OIDC.UsernameClaim, backend.Spec.OIDC.UsernamePrefix, backend.Spec.OIDC.UIDClaim, backend.Spec.OIDC.Extra, impersonationExtra, filter),
@@ -411,6 +422,11 @@ func (r *BackendReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// func lists Backends and returns the requests for those matching the host;
 		// the event source's own object is excluded because For() already enqueues it.
 		Watches(&authenticatorv1alpha1.Backend{}, handler.EnqueueRequestsFromMapFunc(r.backendsSharingHost)).
+		// Re-enqueue the Backend a GroupGrant names, so a grant's create, update or
+		// delete rebuilds that Backend's filter. On an update the map func sees both
+		// the old and the new object, so moving a grant to another Backend
+		// reconciles both.
+		Watches(&authenticatorv1alpha1.GroupGrant{}, handler.EnqueueRequestsFromMapFunc(backendNamedByGrant)).
 		WithOptions(controller.Options{NeedLeaderElection: &runOnEveryReplica}).
 		Complete(r)
 }
@@ -443,6 +459,16 @@ func (r *BackendReconciler) backendsSharingHost(ctx context.Context, obj client.
 		reqs = append(reqs, reconcilepkg.Request{NamespacedName: client.ObjectKeyFromObject(b)})
 	}
 	return reqs
+}
+
+// backendNamedByGrant maps a GroupGrant to the Backend its spec.backendRef
+// names.
+func backendNamedByGrant(_ context.Context, obj client.Object) []reconcilepkg.Request {
+	grant, ok := obj.(*authenticatorv1alpha1.GroupGrant)
+	if !ok {
+		return nil
+	}
+	return []reconcilepkg.Request{{NamespacedName: types.NamespacedName{Namespace: grant.Namespace, Name: grant.Spec.BackendRef.Name}}}
 }
 
 // normalizeServiceAccountRef returns a copy of ref with its CRD defaults applied
