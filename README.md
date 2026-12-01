@@ -151,8 +151,8 @@ The repository carries these rulesets, applied right after the change that
 introduced signed tags merged:
 
 - `main` takes changes only through pull requests, with the CI workflow's `Go`
-  check passing; admins may bypass it only when merging a pull request,
-  never by a direct push. No approving review is required: the
+  check and the `dco / dco` check passing; admins may bypass them only when
+  merging a pull request, never by a direct push. No approving review is required: the
   repository has a single maintainer, who cannot approve their own pull
   request.
 - Tags `v*` can be created only by maintainers (repository admins, by
@@ -170,16 +170,22 @@ from the next release every tag is signed.
 
 ## Contributing
 
-Pull requests are welcome. Every commit must carry a Developer Certificate of
-Origin sign-off, which `git commit -s` adds:
+Pull requests are welcome. Every commit you contribute needs a sign-off. With
+it, you certify the
+[Developer Certificate of Origin](https://developercertificate.org/): in short,
+that you have the right to submit the change under the project's open source
+license. Read the full text before you sign off, and sign off only for
+yourself. `git commit -s` adds the sign-off:
 
 ```
 Signed-off-by: Your Name <you@example.com>
 ```
 
-By signing off you certify the [DCO](https://developercertificate.org/) for
-that commit. Run `make test` and `make check-generated` before opening a pull
-request.
+The email in this line must match the email of the commit's author. The
+holos-run
+[contributing guide](https://github.com/holos-run/.github/blob/main/CONTRIBUTING.md)
+says more, including what to expect of a pull request from a fork. Run
+`make test` and `make check-generated` before opening a pull request.
 
 ## License
 
