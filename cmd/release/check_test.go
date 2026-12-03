@@ -19,7 +19,7 @@ func TestCheckVersion(t *testing.T) {
 	}
 	for _, v := range []string{
 		"", "0.23.0", "v0.23", "v0.22.0.1", "v01.2.3", "v1.02.3", "v1.2.03",
-		"v1.2.3-rc.1", "v1.2.3+build", "holos-authenticator-v0.22.0", "V1.2.3",
+		"v1.2.3-rc.1", "v1.2.3+build", "holos-authenticator-v0.21.0", "V1.2.3",
 		" v1.2.3", "v1.2.3\n", "v1.2.3;rm", "vX.Y.Z",
 	} {
 		if err := checkVersion(v); err == nil {
@@ -52,7 +52,7 @@ func TestParseFlags(t *testing.T) {
 		{name: "from main", args: []string{"-version", "v0.22.0", "-ref", "refs/heads/main", "-commit", sha}},
 		{name: "no version", args: nil, wantErr: "-version is required"},
 		{name: "bad version", args: []string{"-version", "0.23.0"}, wantErr: "is not vX.Y.Z"},
-		{name: "old tag scheme", args: []string{"-version", "holos-authenticator-v0.22.0"}, wantErr: "is not vX.Y.Z"},
+		{name: "old tag scheme", args: []string{"-version", "holos-authenticator-v0.21.0"}, wantErr: "is not vX.Y.Z"},
 		{name: "from a branch", args: []string{"-version", "v0.22.0", "-ref", "refs/heads/feature"}, wantErr: "only from refs/heads/main"},
 		{name: "from a tag", args: []string{"-version", "v0.22.0", "-ref", "refs/tags/v0.22.0"}, wantErr: "only from refs/heads/main"},
 		{name: "short commit", args: []string{"-version", "v0.22.0", "-commit", "abc1234"}, wantErr: "full 40-character"},

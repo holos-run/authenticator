@@ -31,7 +31,7 @@ type ServerConfig struct {
 // There is exactly one OIDC client per backend.
 type OIDCConfig struct {
 	// IssuerURL is the OIDC issuer (the `iss` claim and OIDC discovery base URL,
-	// e.g. https://keycloak.holos.internal/realms/holos). The authorizer fetches
+	// e.g. https://keycloak.example.com/realms/holos). The authorizer fetches
 	// the issuer's discovery document and JWKS to validate token signatures.
 	// When JWKS is set, IssuerURL is instead the expected `iss` claim value only
 	// and no discovery document/JWKS is fetched: token signatures are validated
