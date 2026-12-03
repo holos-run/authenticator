@@ -47,7 +47,7 @@ func TestDeepCopyRoundTrip(t *testing.T) {
 				CABundle: []byte("-----BEGIN CERTIFICATE-----\nserver\n-----END CERTIFICATE-----\n"),
 			},
 			OIDC: OIDCConfig{
-				IssuerURL:      "https://keycloak.holos.internal/realms/holos",
+				IssuerURL:      "https://keycloak.example.com/realms/holos",
 				ClientID:       "holos-authenticator",
 				CABundle:       []byte("-----BEGIN CERTIFICATE-----\noidc\n-----END CERTIFICATE-----\n"),
 				JWKS:           []byte(`{"keys":[{"kty":"RSA","kid":"k1"}]}`),
