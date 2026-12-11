@@ -66,8 +66,8 @@ The [reference](api/_index.md) lists every field of each kind.
 
 | Kind | What it configures |
 | --- | --- |
-| [Backend](api/backends.md) | One API server the authorizer fronts: its host, upstream URL, OIDC client, group mapping, credential and delegated impersonation. |
-| [GroupGrant](api/groupgrants.md) | Groups added to one Backend's `anyOf` allowlist, with an object of their own. |
+| [Backend](api/v1alpha1/backends.md) | One API server the authorizer fronts: its host, upstream URL, OIDC client, group mapping, credential and delegated impersonation. |
+| [GroupGrant](api/v1alpha1/groupgrants.md) | Groups added to one Backend's `anyOf` allowlist, with an object of their own. |
 
 ## Configuration
 
