@@ -71,19 +71,21 @@ generate: controller-gen-tool ## Generate deepcopy methods (zz_generated.deepcop
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./api/..."
 
 .PHONY: manifests
-manifests: controller-gen-tool ## Generate the CRDs under config/crd and the manager RBAC under config/deploy.
+manifests: controller-gen-tool ## Generate the CRDs under config/crd, the manager RBAC under config/deploy and the CRD reference under docs/api.
 	$(CONTROLLER_GEN) $(CRD_OPTIONS) paths="./api/authenticator/..." \
 		output:crd:artifacts:config=config/crd/holos-authenticator/bases
 	$(CONTROLLER_GEN) rbac:roleName=holos-authenticator-role \
 		paths="./cmd/holos-authenticator/..." paths="./internal/controller/authenticator/..." \
 		output:rbac:artifacts:config=config/deploy/holos-authenticator/rbac
+	go generate ./...
 
 # check-generated regenerates everything and fails if the tree changed, so a
-# Go doc comment or marker change without its regenerated CRD is caught.
+# Go doc comment or marker change without its regenerated CRD and reference
+# page is caught.
 .PHONY: check-generated
 check-generated: generate manifests ## Fail if generated code or manifests are out of date.
-	@git diff --exit-code -- api config || { echo "ERROR: generated files are out of date; run make generate manifests and commit the result." >&2; exit 1; }
-	@test -z "$$(git status --porcelain -- api config)" || { git status --porcelain -- api config; echo "ERROR: generation left untracked files." >&2; exit 1; }
+	@git diff --exit-code -- api config docs || { echo "ERROR: generated files are out of date; run make generate manifests and commit the result." >&2; exit 1; }
+	@test -z "$$(git status --porcelain -- api config docs)" || { git status --porcelain -- api config docs; echo "ERROR: generation left untracked files." >&2; exit 1; }
 
 .PHONY: fmt
 fmt: ## Run go fmt.
