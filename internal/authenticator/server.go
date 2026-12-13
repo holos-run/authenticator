@@ -356,7 +356,7 @@ func isHeaderTokenChar(r rune) bool {
 // which is the ext_authz contract Envoy expects.
 func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp *authv3.CheckResponse, err error) {
 	http := req.GetAttributes().GetRequest().GetHttp()
-	host := http.GetHost()
+	host := routeHost(http.GetHost(), http.GetScheme())
 
 	// Log every header the authorizer returns to Envoy at a single exit point,
 	// whichever branch produced the response. The deferred call sees the
@@ -365,7 +365,7 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 	// logging is enabled, so it adds no cost on the normal path.
 	defer func() { s.logResponseHeaders(host, resp) }()
 
-	// 1. Route by Host to a ready backend. An unknown host is a 403 (the request
+	// 1. Route by Host, without a default port, to a ready backend. An unknown host is a 403 (the request
 	// reached us but matches no configured backend) — distinct from an
 	// authentication failure on a known host.
 	entry, ok := s.store.Get(host)
@@ -1101,4 +1101,29 @@ func (g *GRPCServer) Start(ctx context.Context) error {
 		return fmt.Errorf("authenticator: serve gRPC: %w", err)
 	}
 	return nil
+}
+
+// routeHost returns the request's Host as the Store is keyed by it: with the
+// scheme's default port removed, so https://k8s.example.com:443 routes as
+// k8s.example.com does (RFC 9110, section 4.2.3). Clients that build the URL
+// from a host and a port, such as client-go's in-cluster configuration, send
+// the port even when it is the default. Any other port is kept, so it matches
+// only a Backend whose spec.host names it.
+func routeHost(host, scheme string) string {
+	name, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return host
+	}
+	defaultPort := "443"
+	if strings.EqualFold(scheme, "http") {
+		defaultPort = "80"
+	}
+	if port != defaultPort {
+		return host
+	}
+	if strings.Contains(name, ":") {
+		// An IPv6 literal keeps its brackets.
+		return "[" + name + "]"
+	}
+	return name
 }

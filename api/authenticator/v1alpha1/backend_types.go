@@ -340,7 +340,9 @@ type GroupMapping struct {
 type BackendSpec struct {
 	// Host is the request :authority/Host header value this Backend matches. The
 	// authorizer routes an inbound request to this Backend when the request's
-	// Host equals this value. Required.
+	// Host equals this value, after removing the scheme's default port (443 for
+	// https, 80 for http), so k8s.example.com matches a request for
+	// k8s.example.com:443. Required.
 	//
 	// +kubebuilder:validation:MinLength=1
 	Host string `json:"host"`
