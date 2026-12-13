@@ -656,6 +656,53 @@ func TestCheckUnknownHostDenies(t *testing.T) {
 	assertDenied(t, resp, typev3.StatusCode_Forbidden)
 }
 
+// TestRouteHost asserts the Host a request is routed by drops the scheme's
+// default port and keeps any other.
+func TestRouteHost(t *testing.T) {
+	for _, tc := range []struct {
+		host, scheme, want string
+	}{
+		{"k8s.example.com", "https", "k8s.example.com"},
+		{"k8s.example.com:443", "https", "k8s.example.com"},
+		{"k8s.example.com:443", "", "k8s.example.com"},
+		{"k8s.example.com:80", "http", "k8s.example.com"},
+		{"k8s.example.com:80", "https", "k8s.example.com:80"},
+		{"k8s.example.com:443", "http", "k8s.example.com:443"},
+		{"k8s.example.com:6443", "https", "k8s.example.com:6443"},
+		{"[2001:db8::1]:443", "https", "[2001:db8::1]"},
+		{"[2001:db8::1]", "https", "[2001:db8::1]"},
+	} {
+		if got := routeHost(tc.host, tc.scheme); got != tc.want {
+			t.Errorf("routeHost(%q, %q) = %q, want %q", tc.host, tc.scheme, got, tc.want)
+		}
+	}
+}
+
+// TestCheckDefaultPortRoutesToBackend asserts a request whose Host carries the
+// default port, as client-go's in-cluster configuration sends it, routes to the
+// Backend for the bare host, and that another port does not.
+func TestCheckDefaultPortRoutesToBackend(t *testing.T) {
+	const host = "api.example.com"
+	store := NewStore()
+	store.Set(testNamespace+"/backend", &Entry{
+		Host:                 host,
+		Authenticator:        newTestAuthenticator(t, map[string]any{"sub": "alice"}, "sub"),
+		CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+	})
+	client := serveCheck(t, NewCheckServer(store, secretReader(t, credentialSecret("creds", "tok")), nil, testNamespace, "", logr.Discard()))
+
+	req := checkRequest(host+":443", map[string]string{"authorization": "Bearer x"})
+	req.GetAttributes().GetRequest().GetHttp().Scheme = "https"
+	resp := mustCheck(t, client, req)
+	if resp.GetOkResponse() == nil {
+		t.Fatalf("Host %s:443: want OK, got %v", host, resp)
+	}
+
+	req = checkRequest(host+":8443", map[string]string{"authorization": "Bearer x"})
+	req.GetAttributes().GetRequest().GetHttp().Scheme = "https"
+	assertDenied(t, mustCheck(t, client, req), typev3.StatusCode_Forbidden)
+}
+
 // TestCheckMissingTokenDenies asserts a request with no bearer token is denied
 // with HTTP 401 and a WWW-Authenticate challenge.
 func TestCheckMissingTokenDenies(t *testing.T) {
