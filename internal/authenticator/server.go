@@ -493,7 +493,10 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 	target, hasTarget := headers[strings.ToLower(headerImpersonateUser)]
 	targetUID, targetUIDSupplied := headers[strings.ToLower(headerImpersonateUID)]
 	passthroughGroups := splitInboundGroups(headers)
-	if entry.Impersonation == nil || !groupsIntersect(identity.Groups, entry.Impersonation.Groups) {
+	// A Backend with spec.requirePrefix never forwards a target it did not
+	// derive: the reconciler refuses it together with spec.impersonation, and this
+	// check keeps an Entry that carries both fail-closed.
+	if entry.Impersonation == nil || entry.Authenticator.RequirePrefix() || !groupsIntersect(identity.Groups, entry.Impersonation.Groups) {
 		// Audit at Info level: delegated impersonation is privileged, so the
 		// authorizer records both allowed and denied actor->target decisions.
 		s.log.Info("denying delegated-impersonation request: actor not authorized",

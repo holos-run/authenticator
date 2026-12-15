@@ -127,35 +127,38 @@ func TestNewGroupFilterEmptyIsNil(t *testing.T) {
 }
 
 // TestGroupFilterComposesWithMapping proves the filter runs on the FINAL mapped
-// list: with the prefixed default expression the entries must be written in
+// list: with the prefixed default mapping the entries must be written in
 // prefixed form (an unprefixed entry matches nothing), and with a custom CEL
 // expression the filter sees the expression's output. This is the composition
 // rule the API documents — no mutual exclusion with groupsPrefix or celExpression.
 func TestGroupFilterComposesWithMapping(t *testing.T) {
 	tests := []struct {
-		name        string
-		expr        string
-		anyOf       []string
-		noneOf      []string
-		claims      map[string]any
-		wantKept    []string
-		wantDropped []string
+		name         string
+		expr         string
+		groupsPrefix string
+		anyOf        []string
+		noneOf       []string
+		claims       map[string]any
+		wantKept     []string
+		wantDropped  []string
 	}{
 		{
-			name:        "prefixed default mapping, entries written prefixed",
-			expr:        DefaultGroupExpression("groups", "oidc:"),
-			anyOf:       []string{"oidc:dev"},
-			claims:      map[string]any{"sub": "alice", "groups": []any{"dev", "ops"}},
-			wantKept:    []string{"oidc:dev"},
-			wantDropped: []string{"oidc:ops"},
+			name:         "prefixed default mapping, entries written prefixed",
+			expr:         DefaultGroupExpression("groups"),
+			groupsPrefix: "oidc:",
+			anyOf:        []string{"oidc:dev"},
+			claims:       map[string]any{"sub": "alice", "groups": []any{"dev", "ops"}},
+			wantKept:     []string{"oidc:dev"},
+			wantDropped:  []string{"oidc:ops"},
 		},
 		{
-			name:        "prefixed default mapping, unprefixed entry matches nothing",
-			expr:        DefaultGroupExpression("groups", "oidc:"),
-			anyOf:       []string{"dev"},
-			claims:      map[string]any{"sub": "alice", "groups": []any{"dev"}},
-			wantKept:    []string{},
-			wantDropped: []string{"oidc:dev"},
+			name:         "prefixed default mapping, unprefixed entry matches nothing",
+			expr:         DefaultGroupExpression("groups"),
+			groupsPrefix: "oidc:",
+			anyOf:        []string{"dev"},
+			claims:       map[string]any{"sub": "alice", "groups": []any{"dev"}},
+			wantKept:     []string{},
+			wantDropped:  []string{"oidc:dev"},
 		},
 		{
 			name:        "custom CEL expression output is what gets filtered",
@@ -167,7 +170,7 @@ func TestGroupFilterComposesWithMapping(t *testing.T) {
 		},
 		{
 			name:        "missing groups claim yields no groups and nothing dropped",
-			expr:        DefaultGroupExpression("groups", ""),
+			expr:        DefaultGroupExpression("groups"),
 			anyOf:       []string{"dev"},
 			claims:      map[string]any{"sub": "alice"},
 			wantKept:    []string{},
@@ -180,7 +183,11 @@ func TestGroupFilterComposesWithMapping(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewGroupMapper: %v", err)
 			}
-			auth := NewAuthenticator(&fakeVerifier{claims: tc.claims}, mapper, "sub", "", "", nil, nil, NewGroupFilter(tc.anyOf, tc.noneOf))
+			auth := NewAuthenticator(&fakeVerifier{claims: tc.claims}, mapper, Options{
+				UsernameClaim: "sub",
+				GroupsPrefix:  tc.groupsPrefix,
+				Filter:        NewGroupFilter(tc.anyOf, tc.noneOf),
+			})
 			id, err := auth.Authenticate(context.Background(), "raw-token")
 			if err != nil {
 				t.Fatalf("Authenticate: %v", err)
@@ -199,11 +206,11 @@ func TestGroupFilterComposesWithMapping(t *testing.T) {
 // default: an Authenticator built with a nil filter forwards every mapped group
 // and reports no DroppedGroups.
 func TestAuthenticatorNoFilterLeavesDroppedNil(t *testing.T) {
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{"sub": "alice", "groups": []any{"dev", "ops"}}}, mapper, "sub", "", "", nil, nil, nil)
+	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{"sub": "alice", "groups": []any{"dev", "ops"}}}, mapper, Options{UsernameClaim: "sub"})
 	id, err := auth.Authenticate(context.Background(), "raw-token")
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)

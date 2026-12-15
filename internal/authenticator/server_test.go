@@ -38,22 +38,22 @@ const testNamespace = "holos-authenticator"
 // default groups-claim mapping. usernameClaim selects the username claim.
 func newTestAuthenticator(t *testing.T, claims map[string]any, usernameClaim string) *Authenticator {
 	t.Helper()
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	return NewAuthenticator(&fakeVerifier{claims: claims}, mapper, usernameClaim, "", "", nil, nil, nil)
+	return NewAuthenticator(&fakeVerifier{claims: claims}, mapper, Options{UsernameClaim: usernameClaim})
 }
 
 // newFailingAuthenticator builds an Authenticator whose verifier always fails,
 // modeling an invalid/expired/wrong-audience token.
 func newFailingAuthenticator(t *testing.T) *Authenticator {
 	t.Helper()
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	return NewAuthenticator(&fakeVerifier{err: fmt.Errorf("token expired")}, mapper, "sub", "", "", nil, nil, nil)
+	return NewAuthenticator(&fakeVerifier{err: fmt.Errorf("token expired")}, mapper, Options{UsernameClaim: "sub"})
 }
 
 // secretReader returns a non-caching client.Reader backed by the given objects,
@@ -234,7 +234,7 @@ func TestCheckAllowNoGroups(t *testing.T) {
 // from sub (a stable identifier), and the extra carries email.
 func TestCheckAllowSetsUIDAndExtraHeaders(t *testing.T) {
 	const host = "api.example.com"
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
@@ -243,8 +243,11 @@ func TestCheckAllowSetsUIDAndExtraHeaders(t *testing.T) {
 		"email":  "alice@example.com",
 		"groups": []any{"dev"},
 	}
-	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "email", "", "sub",
-		[]authenticatorv1alpha1.ExtraMapping{{Key: "email", ValueClaim: "email"}}, nil, nil)
+	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, Options{
+		UsernameClaim: "email",
+		UIDClaim:      "sub",
+		Extra:         []authenticatorv1alpha1.ExtraMapping{{Key: "email", ValueClaim: "email"}},
+	})
 
 	store := NewStore()
 	store.Set(testNamespace+"/backend", &Entry{
@@ -954,11 +957,11 @@ func newImpersonationAuthenticator(t *testing.T, claims map[string]any, username
 
 func newExtraAuthenticator(t *testing.T, claims map[string]any, usernameClaim string, oidcExtra, impersonationExtra []authenticatorv1alpha1.ExtraMapping) *Authenticator {
 	t.Helper()
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	return NewAuthenticator(&fakeVerifier{claims: claims}, mapper, usernameClaim, "", "", oidcExtra, impersonationExtra, nil)
+	return NewAuthenticator(&fakeVerifier{claims: claims}, mapper, Options{UsernameClaim: usernameClaim, Extra: oidcExtra, ImpersonationExtra: impersonationExtra})
 }
 
 // resolvedImpersonation builds a *ResolvedImpersonation for the Entry from an
@@ -2003,7 +2006,7 @@ func dialReady(t *testing.T, addr string) (*grpc.ClientConn, error) {
 // group (a tenant-minted one, say) would have the API server refuse the request.
 func TestCheckSelfModeDropsFilteredGroups(t *testing.T) {
 	const host = "api.example.com"
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
@@ -2012,7 +2015,7 @@ func TestCheckSelfModeDropsFilteredGroups(t *testing.T) {
 		"groups": []any{"/authenticated", "/projects/evil/roles/owner", "/platform/kubernetes/cluster-viewers"},
 	}
 	filter := NewGroupFilter([]string{"/authenticated", "/platform/kubernetes/cluster-viewers"}, nil)
-	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, "sub", "", "", nil, nil, filter)
+	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, Options{UsernameClaim: "sub", Filter: filter})
 
 	store := NewStore()
 	store.Set(testNamespace+"/backend", &Entry{
@@ -2047,12 +2050,11 @@ func TestCheckSelfModeDropsFilteredGroups(t *testing.T) {
 // because Kubernetes RBAC is additive and a groupless request can only do less.
 func TestCheckSelfModeFilterDropsEverything(t *testing.T) {
 	const host = "api.example.com"
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{"sub": "bob", "groups": []any{"dev"}}}, mapper, "sub", "", "", nil, nil,
-		NewGroupFilter(nil, []string{"dev"}))
+	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{"sub": "bob", "groups": []any{"dev"}}}, mapper, Options{UsernameClaim: "sub", Filter: NewGroupFilter(nil, []string{"dev"})})
 	store := NewStore()
 	store.Set(testNamespace+"/backend", &Entry{
 		Host:                 host,
@@ -2082,13 +2084,13 @@ func TestCheckSelfModeFilterDropsEverything(t *testing.T) {
 func TestCheckDelegatedModeFilterRunsBeforeAllowlist(t *testing.T) {
 	const host = "api.example.com"
 	newEntry := func(filter *GroupFilter) *Entry {
-		mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+		mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 		if err != nil {
 			t.Fatalf("NewGroupMapper: %v", err)
 		}
 		auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{
 			"sub": "actor-sub", "groups": []any{"platform-admins", "dev"},
-		}}, mapper, "sub", "", "", nil, nil, filter)
+		}}, mapper, Options{UsernameClaim: "sub", Filter: filter})
 		return &Entry{
 			Host:                 host,
 			Authenticator:        auth,
@@ -2130,13 +2132,13 @@ func TestCheckDelegatedModeFilterRunsBeforeAllowlist(t *testing.T) {
 // that were forwarded — and that the V(1) allow line carries the dropped count.
 func TestCheckSelfModeLogsDroppedGroups(t *testing.T) {
 	const host = "api.example.com"
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
 	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{
 		"sub": "bob", "groups": []any{"/authenticated", "/projects/evil/roles/owner", "/projects/p/custodians/viewer"},
-	}}, mapper, "sub", "", "", nil, nil, NewGroupFilter([]string{"/authenticated"}, nil))
+	}}, mapper, Options{UsernameClaim: "sub", Filter: NewGroupFilter([]string{"/authenticated"}, nil)})
 	store := NewStore()
 	store.Set(testNamespace+"/backend", &Entry{
 		Host:                 host,
@@ -2177,12 +2179,11 @@ func TestCheckSelfModeLogsDroppedGroups(t *testing.T) {
 // filter removes nothing — the common case must not add a log line per request.
 func TestCheckSelfModeNoDropNoLog(t *testing.T) {
 	const host = "api.example.com"
-	mapper, err := NewGroupMapper(DefaultGroupExpression("groups", ""))
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
 	if err != nil {
 		t.Fatalf("NewGroupMapper: %v", err)
 	}
-	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{"sub": "bob", "groups": []any{"/authenticated"}}},
-		mapper, "sub", "", "", nil, nil, NewGroupFilter([]string{"/authenticated"}, nil))
+	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{"sub": "bob", "groups": []any{"/authenticated"}}}, mapper, Options{UsernameClaim: "sub", Filter: NewGroupFilter([]string{"/authenticated"}, nil)})
 	store := NewStore()
 	store.Set(testNamespace+"/backend", &Entry{
 		Host:                 host,
@@ -2200,5 +2201,120 @@ func TestCheckSelfModeNoDropNoLog(t *testing.T) {
 		if strings.Contains(entry.msg, "dropped mapped groups") {
 			t.Errorf("drop line emitted although nothing was dropped: %+v", entry)
 		}
+	}
+}
+
+// TestCheckRequireEmailVerifiedDenies asserts a Backend with
+// spec.oidc.requireEmailVerified denies, 401, a token whose email_verified claim
+// is not the boolean true, and allows one whose claim is true.
+func TestCheckRequireEmailVerifiedDenies(t *testing.T) {
+	const host = "api.example.com"
+	tests := []struct {
+		name          string
+		emailVerified any
+		wantOK        bool
+	}{
+		{name: "true", emailVerified: true, wantOK: true},
+		{name: "false", emailVerified: false},
+		{name: "string true", emailVerified: "true"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
+			if err != nil {
+				t.Fatalf("NewGroupMapper: %v", err)
+			}
+			auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{
+				"email": "alice@example.com", "email_verified": tc.emailVerified,
+			}}, mapper, Options{UsernameClaim: "email", UsernamePrefix: "oidc:", RequireEmailVerified: true})
+			store := NewStore()
+			store.Set(testNamespace+"/backend", &Entry{
+				Host:                 host,
+				Authenticator:        auth,
+				CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+			})
+			reader := secretReader(t, credentialSecret("creds", "impersonator-token"))
+			client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", logr.Discard()))
+
+			resp := mustCheck(t, client, checkRequest(host, map[string]string{
+				"authorization": "Bearer caller-token",
+			}))
+			if !tc.wantOK {
+				assertDenied(t, resp, typev3.StatusCode_Unauthorized)
+				return
+			}
+			if got, want := codes.Code(resp.GetStatus().GetCode()), codes.OK; got != want {
+				t.Fatalf("status code = %v, want %v", got, want)
+			}
+			assertHeaderOptions(t, resp.GetOkResponse().GetHeaders(), []*corev3.HeaderValueOption{
+				overwriteHeader(headerImpersonateUser, "oidc:alice@example.com"),
+				overwriteHeader(headerAuthorization, "Bearer impersonator-token"),
+			})
+		})
+	}
+}
+
+// TestCheckRequirePrefixDeniesTokenWithoutPrefixes asserts a Backend with
+// spec.requirePrefix whose Authenticator lacks a groups prefix denies every
+// request, 401, rather than forwarding an unprefixed name.
+func TestCheckRequirePrefixDeniesTokenWithoutPrefixes(t *testing.T) {
+	const host = "api.example.com"
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
+	if err != nil {
+		t.Fatalf("NewGroupMapper: %v", err)
+	}
+	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{
+		"sub": "alice", "groups": []any{"system:masters"},
+	}}, mapper, Options{UsernameClaim: "sub", UsernamePrefix: "oidc:", RequirePrefix: true})
+	store := NewStore()
+	store.Set(testNamespace+"/backend", &Entry{
+		Host:                 host,
+		Authenticator:        auth,
+		CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+	})
+	reader := secretReader(t, credentialSecret("creds", "imp"))
+	client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", logr.Discard()))
+
+	resp := mustCheck(t, client, checkRequest(host, map[string]string{
+		"authorization": "Bearer caller",
+	}))
+	assertDenied(t, resp, typev3.StatusCode_Unauthorized)
+}
+
+// TestCheckRequirePrefixDeniesDelegatedMode asserts an Entry whose
+// Authenticator requires prefixes denies delegated impersonation, 403, even
+// when it also carries spec.impersonation and the actor is on its allowlist:
+// the target named on the inbound headers was not derived by the authorizer.
+func TestCheckRequirePrefixDeniesDelegatedMode(t *testing.T) {
+	const host = "api.example.com"
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
+	if err != nil {
+		t.Fatalf("NewGroupMapper: %v", err)
+	}
+	auth := NewAuthenticator(&fakeVerifier{claims: map[string]any{
+		"sub": "actor", "groups": []any{"platform-admins"},
+	}}, mapper, Options{UsernameClaim: "sub", UsernamePrefix: "oidc:", GroupsPrefix: "oidc:", RequirePrefix: true})
+	store := NewStore()
+	store.Set(testNamespace+"/backend", &Entry{
+		Host:                 host,
+		Authenticator:        auth,
+		CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+		Impersonation:        resolvedImpersonation([]string{"oidc:platform-admins"}, nil),
+	})
+	reader := secretReader(t, credentialSecret("creds", "imp"))
+	client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", logr.Discard()))
+
+	resp := mustCheck(t, client, checkRequest(host, map[string]string{
+		"authorization":    "Bearer caller",
+		"impersonate-user": "system:admin",
+	}))
+	assertDenied(t, resp, typev3.StatusCode_Forbidden)
+
+	// Self mode still works for the same Entry.
+	resp = mustCheck(t, client, checkRequest(host, map[string]string{
+		"authorization": "Bearer caller",
+	}))
+	if got, want := codes.Code(resp.GetStatus().GetCode()), codes.OK; got != want {
+		t.Fatalf("self mode status code = %v, want %v", got, want)
 	}
 }
