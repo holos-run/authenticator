@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/go-logr/logr"
@@ -155,9 +156,13 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	// Compile the group-mapping expression first: it is a pure-spec operation, so
 	// a malformed expression is a spec rejection (Accepted=False) independent of
 	// any external system. Default an empty expression to the groups-claim mapping.
+	// spec.oidc.groupsPrefix applies only to the default mapping; a CEL
+	// expression returns the final group set itself.
 	expr := backend.Spec.GroupMapping.CELExpression
+	var groupsPrefix string
 	if expr == "" {
-		expr = authenticator.DefaultGroupExpression(backend.Spec.OIDC.GroupsClaim, backend.Spec.OIDC.GroupsPrefix)
+		expr = authenticator.DefaultGroupExpression(backend.Spec.OIDC.GroupsClaim)
+		groupsPrefix = backend.Spec.OIDC.GroupsPrefix
 	}
 	mapper, err := authenticator.NewGroupMapper(expr)
 	if err != nil {
@@ -219,6 +224,15 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 					fmt.Sprintf("invalid spec.groupMapping.%s entry: %v", list.field, err))
 			}
 		}
+	}
+
+	// Validate spec.requirePrefix. The CRD rejects the same combinations with CEL
+	// rules; checking again keeps a Backend that bypassed admission from being
+	// served with a prefix guarantee it cannot keep.
+	if err := validateRequirePrefix(&backend.Spec); err != nil {
+		r.drop(key)
+		return r.reject(ctx, backend, ReasonInvalidSpec,
+			fmt.Sprintf("invalid spec.requirePrefix: %v", err))
 	}
 
 	// Validate the extra-mapping keys: each is emitted verbatim as the suffix of an
@@ -363,9 +377,22 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 	}
 	anyOf := effectiveAnyOf(logger, backend.Spec.GroupMapping.AnyOf, grants, groupsSeparator)
 	filter := authenticator.NewGroupFilter(anyOf, backend.Spec.GroupMapping.NoneOf)
+	auth := authenticator.NewAuthenticator(verifier, mapper, authenticator.Options{
+		UsernameClaim:        backend.Spec.OIDC.UsernameClaim,
+		UsernamePrefix:       backend.Spec.OIDC.UsernamePrefix,
+		LowercaseUsername:    backend.Spec.OIDC.LowercaseUsername,
+		GroupsPrefix:         groupsPrefix,
+		LowercaseGroups:      backend.Spec.OIDC.LowercaseGroups,
+		RequireEmailVerified: backend.Spec.OIDC.RequireEmailVerified,
+		RequirePrefix:        backend.Spec.RequirePrefix,
+		UIDClaim:             backend.Spec.OIDC.UIDClaim,
+		Extra:                backend.Spec.OIDC.Extra,
+		ImpersonationExtra:   impersonationExtra,
+		Filter:               filter,
+	})
 	entry := &authenticator.Entry{
 		Host:                 backend.Spec.Host,
-		Authenticator:        authenticator.NewAuthenticator(verifier, mapper, backend.Spec.OIDC.UsernameClaim, backend.Spec.OIDC.UsernamePrefix, backend.Spec.OIDC.UIDClaim, backend.Spec.OIDC.Extra, impersonationExtra, filter),
+		Authenticator:        auth,
 		GroupFilter:          filter,
 		UsernameClaim:        backend.Spec.OIDC.UsernameClaim,
 		ServerURL:            backend.Spec.Server.URL,
@@ -577,6 +604,33 @@ func normalizeServiceAccountRef(ref *authenticatorv1alpha1.ServiceAccountReferen
 		out.ExpirationSeconds = &def
 	}
 	return &out
+}
+
+// validateRequirePrefix checks that a spec setting requirePrefix also sets both
+// prefixes, uses the default group mapping (the only one groupsPrefix applies
+// to) and leaves delegated impersonation off.
+func validateRequirePrefix(spec *authenticatorv1alpha1.BackendSpec) error {
+	if !spec.RequirePrefix {
+		return nil
+	}
+	if spec.OIDC.UsernamePrefix == "" || spec.OIDC.GroupsPrefix == "" {
+		return fmt.Errorf("spec.oidc.usernamePrefix and spec.oidc.groupsPrefix must both be set")
+	}
+	for _, p := range []struct{ field, value string }{
+		{"spec.oidc.usernamePrefix", spec.OIDC.UsernamePrefix},
+		{"spec.oidc.groupsPrefix", spec.OIDC.GroupsPrefix},
+	} {
+		if !strings.HasSuffix(p.value, ":") || strings.HasPrefix(p.value, "system:") {
+			return fmt.Errorf("%s %q must end with \":\" and must not start with \"system:\"", p.field, p.value)
+		}
+	}
+	if spec.GroupMapping.CELExpression != "" {
+		return fmt.Errorf("spec.groupMapping.celExpression must be empty, because spec.oidc.groupsPrefix applies only to the default mapping")
+	}
+	if spec.Impersonation != nil {
+		return fmt.Errorf("spec.impersonation must be omitted")
+	}
+	return nil
 }
 
 // validateServerURL checks that the upstream API server URL is a well-formed

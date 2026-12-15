@@ -94,10 +94,11 @@ type OIDCConfig struct {
 	// upstream apiserver guidance that --oidc-username-prefix and
 	// --oidc-groups-prefix are set together; the implementation nonetheless keeps
 	// them independent — each is its own optional field with no coupling, so a
-	// Backend may set one without the other. Unlike GroupsPrefix (which flows
-	// through the groups CEL mapping and is therefore mutually exclusive with
+	// Backend may set one without the other. Unlike GroupsPrefix (which applies
+	// only to the default group mapping and is therefore mutually exclusive with
 	// spec.groupMapping.celExpression), the username is a direct claim read with no
 	// CEL mapping, so UsernamePrefix is always applied and has no such exclusion.
+	// spec.requirePrefix requires both prefixes.
 	// There is no default: an omitted UsernamePrefix prepends nothing, preserving
 	// the existing behavior. MinLength=1 rejects an explicit empty string, which
 	// would otherwise be an ambiguous no-op; omit the field to prepend nothing.
@@ -136,6 +137,42 @@ type OIDCConfig struct {
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	GroupsPrefix string `json:"groupsPrefix,omitempty"`
+
+	// RequireEmailVerified denies, fail-closed, every token whose
+	// `email_verified` claim is not the JSON boolean true. A token that omits
+	// the claim, carries false, or carries any other type, the string "true"
+	// included, is denied. Set it whenever UsernameClaim is "email": without it
+	// an identity provider that lets a user enter an address it has not verified
+	// lets that user claim another person's RBAC subject. The check applies to
+	// every token whatever UsernameClaim names. Defaults to false, which reads no
+	// `email_verified` claim.
+	//
+	// +optional
+	RequireEmailVerified bool `json:"requireEmailVerified,omitempty"`
+
+	// LowercaseUsername lowercases the username read from the username claim
+	// after the claim is read and before UsernamePrefix is prepended, so
+	// "Alice@Example.com" is impersonated as "oidc:alice@example.com". RBAC
+	// subjects match exactly, so set it when the identity provider does not
+	// return names in a single case. Lowercasing uses Unicode case mapping, which
+	// can fold two distinct names to one, for example the Kelvin sign and "K";
+	// the identity provider must not issue names that differ only that way.
+	// Defaults to false, which keeps the claim as issued.
+	//
+	// +optional
+	LowercaseUsername bool `json:"lowercaseUsername,omitempty"`
+
+	// LowercaseGroups lowercases every mapped group before GroupsPrefix is
+	// prepended: the groups claim values with the default mapping, or the result
+	// of spec.groupMapping.celExpression. The spec.groupMapping.anyOf and noneOf
+	// filters run afterwards, so write their entries in lowercase, and so must
+	// the groups of spec.impersonation and of any GroupGrant for this Backend,
+	// which are compared with the lowercased, prefixed names. Lowercasing
+	// uses Unicode case mapping, with the same caveat as LowercaseUsername.
+	// Defaults to false, which keeps the groups as mapped.
+	//
+	// +optional
+	LowercaseGroups bool `json:"lowercaseGroups,omitempty"`
 
 	// UIDClaim is the token claim the authorizer reads a stable, non-reassignable
 	// user identifier from and emits as the Kubernetes Impersonate-Uid header. It is
@@ -337,6 +374,9 @@ type GroupMapping struct {
 //
 // +kubebuilder:validation:XValidation:rule="!(has(self.credentialsSecretRef) && has(self.serviceAccountRef))",message="credentialsSecretRef and serviceAccountRef are mutually exclusive; set at most one"
 // +kubebuilder:validation:XValidation:rule="!(has(self.oidc.groupsPrefix) && has(self.groupMapping.celExpression))",message="oidc.groupsPrefix and groupMapping.celExpression are mutually exclusive; groupsPrefix is honored only with the default mapping"
+// +kubebuilder:validation:XValidation:rule="!(has(self.requirePrefix) && self.requirePrefix) || (has(self.oidc.usernamePrefix) && has(self.oidc.groupsPrefix))",message="requirePrefix requires both oidc.usernamePrefix and oidc.groupsPrefix"
+// +kubebuilder:validation:XValidation:rule="!(has(self.requirePrefix) && self.requirePrefix) || !has(self.oidc.usernamePrefix) || !has(self.oidc.groupsPrefix) || (self.oidc.usernamePrefix.endsWith(':') && self.oidc.groupsPrefix.endsWith(':') && !self.oidc.usernamePrefix.startsWith('system:') && !self.oidc.groupsPrefix.startsWith('system:'))",message="with requirePrefix, oidc.usernamePrefix and oidc.groupsPrefix must each end with ':' and must not start with 'system:'"
+// +kubebuilder:validation:XValidation:rule="!(has(self.requirePrefix) && self.requirePrefix && has(self.impersonation))",message="requirePrefix and impersonation are mutually exclusive; delegated impersonation cannot be enabled on a Backend that requires prefixes"
 type BackendSpec struct {
 	// Host is the request :authority/Host header value this Backend matches. The
 	// authorizer routes an inbound request to this Backend when the request's
@@ -436,10 +476,32 @@ type BackendSpec struct {
 	// delegated Impersonate-* passthrough for an actor on the Groups allowlist and
 	// emits spec.impersonation.extra in delegated mode only. It is no longer inert;
 	// treat it as the security-sensitive opt-in it is. Omitting it leaves the
-	// Backend byte-for-byte unchanged (self-impersonation only).
+	// Backend byte-for-byte unchanged (self-impersonation only). It cannot be set
+	// together with spec.requirePrefix.
 	//
 	// +optional
 	Impersonation *ImpersonationConfig `json:"impersonation,omitempty"`
+
+	// RequirePrefix denies, fail-closed, any request whose impersonated username
+	// does not start with spec.oidc.usernamePrefix, or whose forwarded groups,
+	// after the spec.groupMapping.anyOf and noneOf filters, include one that does
+	// not start with spec.oidc.groupsPrefix. One such group denies the whole
+	// request; it is not dropped. Set it when the impersonator credential may
+	// impersonate any user or group, as Kubernetes RBAC cannot restrict
+	// impersonation to a name prefix: the Backend then guarantees that nothing it
+	// forwards can reach a built-in name such as one starting with "system:".
+	//
+	// When true, spec.oidc.usernamePrefix and spec.oidc.groupsPrefix must both be
+	// set, each must end with ":" and neither may start with "system:". The only
+	// ":" in "system:" is its last character, so a name built from such a prefix
+	// can never start with "system:"; a prefix such as "s" could, by prepending
+	// to a claim of "ystem:masters". The prefixes must be set, so spec.groupMapping.celExpression cannot be used, and
+	// spec.impersonation must be omitted, so delegated impersonation cannot
+	// forward a target name the authorizer did not derive. CEL validation rules
+	// on this spec reject either combination. Defaults to false.
+	//
+	// +optional
+	RequirePrefix bool `json:"requirePrefix,omitempty"`
 }
 
 // Condition types surfaced on Backend status. The vocabulary follows the Gateway

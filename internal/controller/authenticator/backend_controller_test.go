@@ -1532,3 +1532,173 @@ func TestBackendGroupFilterCRDBounds(t *testing.T) {
 		})
 	}
 }
+
+// TestBackendRequirePrefixValidation asserts the CRD CEL rules on BackendSpec:
+// spec.requirePrefix needs both oidc.usernamePrefix and oidc.groupsPrefix, and
+// is refused together with spec.impersonation, even an empty one.
+func TestBackendRequirePrefixValidation(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	cases := []struct {
+		name           string
+		requirePrefix  bool
+		usernamePrefix string
+		groupsPrefix   string
+		impersonation  *authenticatorv1alpha1.ImpersonationConfig
+		wantReject     bool
+	}{
+		{name: "both-prefixes", requirePrefix: true, usernamePrefix: "oidc:", groupsPrefix: "oidc:"},
+		{name: "no-username-prefix", requirePrefix: true, groupsPrefix: "oidc:", wantReject: true},
+		{name: "no-groups-prefix", requirePrefix: true, usernamePrefix: "oidc:", wantReject: true},
+		{name: "no-prefixes", requirePrefix: true, wantReject: true},
+		{
+			name: "with-impersonation", requirePrefix: true, usernamePrefix: "oidc:", groupsPrefix: "oidc:",
+			impersonation: &authenticatorv1alpha1.ImpersonationConfig{Groups: []string{"oidc:admins"}}, wantReject: true,
+		},
+		{
+			name: "with-empty-impersonation", requirePrefix: true, usernamePrefix: "oidc:", groupsPrefix: "oidc:",
+			impersonation: &authenticatorv1alpha1.ImpersonationConfig{}, wantReject: true,
+		},
+		{
+			name:          "impersonation-without-requirePrefix",
+			impersonation: &authenticatorv1alpha1.ImpersonationConfig{Groups: []string{"admins"}},
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := makeBackend(ns, fmt.Sprintf("require-prefix-%d", i), fmt.Sprintf("api-require-prefix-%d.example.test", i))
+			b.Spec.RequirePrefix = tc.requirePrefix
+			b.Spec.OIDC.UsernamePrefix = tc.usernamePrefix
+			b.Spec.OIDC.GroupsPrefix = tc.groupsPrefix
+			b.Spec.Impersonation = tc.impersonation
+
+			err := shared.k8sClient.Create(ctx, b)
+			if tc.wantReject {
+				if err == nil {
+					_ = shared.k8sClient.Delete(context.Background(), b)
+					t.Fatalf("Create accepted an invalid Backend (%s); want CEL rejection", tc.name)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Create rejected a valid Backend (%s): %v", tc.name, err)
+			}
+			t.Cleanup(func() { _ = shared.k8sClient.Delete(context.Background(), b) })
+			got := getBackend(ctx, t, client.ObjectKeyFromObject(b))
+			if got.Spec.RequirePrefix != tc.requirePrefix {
+				t.Errorf("requirePrefix = %v, want %v after round-trip", got.Spec.RequirePrefix, tc.requirePrefix)
+			}
+		})
+	}
+}
+
+// TestReconcileIdentityOptionsApplied asserts a Backend setting
+// spec.oidc.requireEmailVerified, lowercaseUsername, lowercaseGroups and
+// spec.requirePrefix becomes Ready and that its Store entry's Authenticator
+// applies them: names are lowercased before the prefix, and an unverified
+// email is denied.
+func TestReconcileIdentityOptionsApplied(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	verifier := &claimsVerifier{claims: map[string]any{
+		"email":          "Alice@Example.com",
+		"email_verified": true,
+		"groups":         []any{"Dev", "ops"},
+	}}
+	discover := func(context.Context, string, string, []byte) (authenticator.TokenVerifier, error) {
+		return verifier, nil
+	}
+	r, store, _ := newReconciler(discover)
+
+	b := makeBackend(ns, "backend-identity", "api-identity.example.test")
+	b.Spec.OIDC.UsernameClaim = "email"
+	b.Spec.OIDC.UsernamePrefix = "oidc:"
+	b.Spec.OIDC.GroupsPrefix = "oidc:"
+	b.Spec.OIDC.RequireEmailVerified = true
+	b.Spec.OIDC.LowercaseUsername = true
+	b.Spec.OIDC.LowercaseGroups = true
+	b.Spec.RequirePrefix = true
+	key := createBackend(ctx, t, b)
+
+	if _, err := reconcile(ctx, r, key); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if status := condStatus(getBackend(ctx, t, key), ConditionReady); status != metav1.ConditionTrue {
+		t.Fatalf("Ready = %q, want True", status)
+	}
+
+	entry, ok := store.Get("api-identity.example.test")
+	if !ok {
+		t.Fatalf("store missing entry for host api-identity.example.test")
+	}
+	if !entry.Authenticator.RequirePrefix() {
+		t.Errorf("Authenticator.RequirePrefix() = false, want true")
+	}
+	id, err := entry.Authenticator.Authenticate(ctx, "raw-token")
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	if id.Username != "oidc:alice@example.com" {
+		t.Errorf("username = %q, want oidc:alice@example.com", id.Username)
+	}
+	if want := []string{"oidc:dev", "oidc:ops"}; !reflect.DeepEqual(id.Groups, want) {
+		t.Errorf("groups = %v, want %v", id.Groups, want)
+	}
+
+	verifier.claims["email_verified"] = false
+	if id, err := entry.Authenticator.Authenticate(ctx, "raw-token"); err == nil {
+		t.Errorf("Authenticate with email_verified=false = %+v, want an error", id)
+	}
+}
+
+// TestValidateRequirePrefix covers the reconciler's own check of
+// spec.requirePrefix, which rejects (Accepted=False) a spec that bypassed the
+// CRD's CEL rules.
+func TestValidateRequirePrefix(t *testing.T) {
+	valid := func() authenticatorv1alpha1.BackendSpec {
+		return authenticatorv1alpha1.BackendSpec{
+			RequirePrefix: true,
+			OIDC: authenticatorv1alpha1.OIDCConfig{
+				UsernamePrefix: "oidc:",
+				GroupsPrefix:   "oidc:",
+			},
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*authenticatorv1alpha1.BackendSpec)
+		wantErr bool
+	}{
+		{name: "valid", mutate: func(*authenticatorv1alpha1.BackendSpec) {}},
+		{name: "not required", mutate: func(s *authenticatorv1alpha1.BackendSpec) {
+			*s = authenticatorv1alpha1.BackendSpec{Impersonation: &authenticatorv1alpha1.ImpersonationConfig{}}
+		}},
+		{name: "no username prefix", mutate: func(s *authenticatorv1alpha1.BackendSpec) { s.OIDC.UsernamePrefix = "" }, wantErr: true},
+		{name: "no groups prefix", mutate: func(s *authenticatorv1alpha1.BackendSpec) { s.OIDC.GroupsPrefix = "" }, wantErr: true},
+		{name: "username prefix without colon", mutate: func(s *authenticatorv1alpha1.BackendSpec) { s.OIDC.UsernamePrefix = "s" }, wantErr: true},
+		{name: "groups prefix without colon", mutate: func(s *authenticatorv1alpha1.BackendSpec) { s.OIDC.GroupsPrefix = "oidc" }, wantErr: true},
+		{name: "username prefix system", mutate: func(s *authenticatorv1alpha1.BackendSpec) { s.OIDC.UsernamePrefix = "system:" }, wantErr: true},
+		{name: "groups prefix system serviceaccount", mutate: func(s *authenticatorv1alpha1.BackendSpec) {
+			s.OIDC.GroupsPrefix = "system:serviceaccount:kube-system:"
+		}, wantErr: true},
+		{name: "CEL expression", mutate: func(s *authenticatorv1alpha1.BackendSpec) {
+			s.GroupMapping.CELExpression = `claims["groups"]`
+		}, wantErr: true},
+		{name: "impersonation", mutate: func(s *authenticatorv1alpha1.BackendSpec) {
+			s.Impersonation = &authenticatorv1alpha1.ImpersonationConfig{}
+		}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := valid()
+			tc.mutate(&spec)
+			err := validateRequirePrefix(&spec)
+			if gotErr := err != nil; gotErr != tc.wantErr {
+				t.Errorf("validateRequirePrefix error = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
