@@ -70,7 +70,10 @@ A refused token is the same 401 whatever the cause, so the authorizer logs
 each one at the default level, `denying request: token refused`, with the
 host, a short `reason` such as `token_expired`, `wrong_audience`,
 `bad_signature` or `required_claim`, and the error that explains it. It
-never logs the token.
+never logs the token. It logs at most one such line per host each 5
+seconds, and the next line's `suppressed` counts the refusals it left out.
+A username, UID or extra claim that holds a control character, such as CR
+or LF, is refused, since each becomes a header value.
 
 ## Custom resources
 

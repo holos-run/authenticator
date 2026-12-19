@@ -292,7 +292,9 @@ type ExtraMapping struct {
 	// ValueClaim is the token claim the extra value is read from. A token missing
 	// this claim (or carrying it as JSON null) skips the entry (no header emitted); a
 	// present string is emitted verbatim, including an empty string; a
-	// present-but-non-string claim denies the request fail-closed. Required.
+	// present-but-non-string claim, or a string holding a control character
+	// such as CR or LF or invalid UTF-8, denies the request fail-closed, as it
+	// does for the username and UID claims. Required.
 	//
 	// +kubebuilder:validation:MinLength=1
 	ValueClaim string `json:"valueClaim"`

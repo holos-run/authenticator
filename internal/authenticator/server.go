@@ -171,6 +171,10 @@ type CheckServer struct {
 	// zero-value CheckServer behaves as the documented default.
 	groupsHeader string
 
+	// refusals rate-limits the default-level log line of a refused token,
+	// per host. The zero value is ready to use.
+	refusals refusalLimiter
+
 	log logr.Logger
 }
 
@@ -441,8 +445,12 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 		// caller, so this line is the only place an operator can read why a
 		// token was refused. It names the reason and the verifier's own
 		// explanation, never the token.
-		s.log.Info("denying request: token refused",
-			"host", host, "reason", RefusalReason(err), "error", err.Error())
+		// It is rate-limited per host (refusalLimiter), and a line counts
+		// the refusals suppressed since the one before it.
+		if ok, suppressed := s.refusals.allow(host); ok {
+			s.log.Info("denying request: token refused",
+				"host", host, "reason", RefusalReason(err), "error", err.Error(), "suppressed", suppressed)
+		}
 		return deniedResponse(typev3.StatusCode_Unauthorized, "invalid token", nil), nil
 	}
 

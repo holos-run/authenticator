@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	authenticatorv1alpha1 "go.holos.run/authenticator/api/authenticator/v1alpha1"
 )
@@ -326,7 +328,26 @@ func stringClaim(claims map[string]any, claim string) (string, error) {
 	if s == "" {
 		return "", fmt.Errorf("token claim %q is empty", claim)
 	}
+	if err := noControlCharacters(claim, s); err != nil {
+		return "", err
+	}
 	return s, nil
+}
+
+// noControlCharacters returns an error when value holds a control character,
+// such as CR, LF, NUL or DEL, or invalid UTF-8. Such a value becomes a header
+// value (Impersonate-User, Impersonate-Uid, Impersonate-Extra-*), where a CR or
+// LF could split the header and the others have no place in a name.
+func noControlCharacters(claim, value string) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("token claim %q is not valid UTF-8", claim)
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("token claim %q holds the control character %U", claim, r)
+		}
+	}
+	return nil
 }
 
 // optionalStringClaim reads claim from claims as a string for an optional mapping
@@ -347,6 +368,9 @@ func optionalStringClaim(claims map[string]any, claim string) (string, bool, err
 	s, ok := raw.(string)
 	if !ok {
 		return "", false, fmt.Errorf("token claim %q is not a string (got %T)", claim, raw)
+	}
+	if err := noControlCharacters(claim, s); err != nil {
+		return "", false, err
 	}
 	return s, true, nil
 }

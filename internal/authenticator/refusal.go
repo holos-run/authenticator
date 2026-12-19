@@ -3,6 +3,8 @@ package authenticator
 import (
 	"errors"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 )
@@ -101,4 +103,52 @@ func verifyRefusalReason(err error) string {
 		return ReasonBadSignature
 	}
 	return ReasonInvalidToken
+}
+
+// refusalLogInterval is the least time between two refusal log lines for one
+// host. A client that retries an expired token, or a flood of garbage tokens,
+// would otherwise write a line per request at the default level.
+const refusalLogInterval = 5 * time.Second
+
+// refusalLimiter decides whether a refusal for a host is logged: the first
+// refusal for a host is, and after it at most one each refusalLogInterval. It
+// counts the refusals it suppressed, so the next line logged for the host
+// reports them. Hosts are only those of configured Backends, since an unknown
+// host is denied before a token is read, so the map stays small. The zero
+// value is ready to use and safe for concurrent use.
+type refusalLimiter struct {
+	mu    sync.Mutex
+	now   func() time.Time
+	hosts map[string]*refusalWindow
+}
+
+type refusalWindow struct {
+	last       time.Time
+	suppressed int
+}
+
+// allow reports whether a refusal for host is logged now and, when it is, how
+// many refusals for host were suppressed since the last line logged.
+func (l *refusalLimiter) allow(host string) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	if l.now != nil {
+		now = l.now()
+	}
+	if l.hosts == nil {
+		l.hosts = make(map[string]*refusalWindow)
+	}
+	w, ok := l.hosts[host]
+	if !ok {
+		l.hosts[host] = &refusalWindow{last: now}
+		return true, 0
+	}
+	if now.Sub(w.last) < refusalLogInterval {
+		w.suppressed++
+		return false, 0
+	}
+	suppressed := w.suppressed
+	w.last, w.suppressed = now, 0
+	return true, suppressed
 }

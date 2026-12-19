@@ -406,3 +406,122 @@ func TestCheckDelegatedRecordHeaders(t *testing.T) {
 		overwriteHeader(headerAuthorization, "Bearer imp"),
 	})
 }
+
+// TestClaimValuesRefuseControlCharacters asserts a username, UID or extra
+// claim holding a control character or invalid UTF-8 is refused, since each
+// becomes a header value, and that ordinary Unicode passes.
+func TestClaimValuesRefuseControlCharacters(t *testing.T) {
+	bad := map[string]string{
+		"LF":        "orders\nImpersonate-Group: system:masters",
+		"CR":        "orders\r",
+		"NUL":       "orders\x00",
+		"tab":       "orders\t",
+		"DEL":       "orders\x7f",
+		"C1":        "orders\u0085",
+		"bad UTF-8": "orders\xff",
+	}
+	mapper, err := NewGroupMapper(DefaultGroupExpression("groups"))
+	if err != nil {
+		t.Fatalf("NewGroupMapper: %v", err)
+	}
+	for name, value := range bad {
+		for _, field := range []string{"email", "sub", "holos_name"} {
+			t.Run(name+"/"+field, func(t *testing.T) {
+				claims := map[string]any{"email": "alice@example.com", "sub": "user_01", "holos_name": "orders"}
+				claims[field] = value
+				auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, Options{
+					UsernameClaim: "email",
+					UIDClaim:      "sub",
+					Extra:         []authenticatorv1alpha1.ExtraMapping{{Key: "delegated.holos.run/name", ValueClaim: "holos_name"}},
+				})
+				id, err := auth.Authenticate(context.Background(), "raw-token")
+				if err == nil {
+					t.Fatalf("Authenticate = %+v, want a refusal", id)
+				}
+				if !strings.Contains(err.Error(), field) {
+					t.Errorf("error %q does not name the claim %q", err, field)
+				}
+			})
+		}
+	}
+	claims := map[string]any{"email": "ålice@example.com", "sub": "user_01", "holos_name": "ördërs"}
+	auth := NewAuthenticator(&fakeVerifier{claims: claims}, mapper, Options{
+		UsernameClaim: "email",
+		Extra:         []authenticatorv1alpha1.ExtraMapping{{Key: "name", ValueClaim: "holos_name"}},
+	})
+	if _, err := auth.Authenticate(context.Background(), "raw-token"); err != nil {
+		t.Fatalf("Authenticate with Unicode letters: %v", err)
+	}
+}
+
+// TestRefusalLimiter asserts the first refusal for a host is logged, later
+// ones within refusalLogInterval are suppressed and counted, and the next line
+// after the interval reports the count. Hosts are limited separately.
+func TestRefusalLimiter(t *testing.T) {
+	now := time.Unix(1000, 0)
+	l := &refusalLimiter{now: func() time.Time { return now }}
+	step := func(host string, wantOK bool, wantSuppressed int) {
+		t.Helper()
+		ok, suppressed := l.allow(host)
+		if ok != wantOK || suppressed != wantSuppressed {
+			t.Fatalf("allow(%q) at %v = %v, %d; want %v, %d", host, now.Unix(), ok, suppressed, wantOK, wantSuppressed)
+		}
+	}
+	step("a", true, 0)
+	step("a", false, 0)
+	step("b", true, 0)
+	now = now.Add(refusalLogInterval - time.Millisecond)
+	step("a", false, 0)
+	step("a", false, 0)
+	now = now.Add(time.Millisecond)
+	step("a", true, 3)
+	step("a", false, 0)
+	now = now.Add(refusalLogInterval)
+	step("a", true, 1)
+	step("b", true, 0)
+}
+
+// TestCheckRateLimitsRefusalLog asserts the Check path logs the first refusal
+// for a host and suppresses the next within the interval, while every one is
+// still a 401.
+func TestCheckRateLimitsRefusalLog(t *testing.T) {
+	const host = "delegated-writes.example.com"
+	var (
+		mu    sync.Mutex
+		lines []string
+	)
+	log := funcr.New(func(_, args string) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, args)
+	}, funcr.Options{})
+	auth := NewAuthenticator(&fakeVerifier{err: errors.New("oidc: malformed jwt: boom")}, nil, Options{})
+	store := NewStore()
+	store.Set(testNamespace+"/backend", &Entry{
+		Host:                 host,
+		Authenticator:        auth,
+		CredentialsSecretRef: authenticatorv1alpha1.SecretReference{Name: "creds"},
+	})
+	reader := secretReader(t, credentialSecret("creds", "imp"))
+	client := serveCheck(t, NewCheckServer(store, reader, nil, testNamespace, "", log))
+	for i := 0; i < 5; i++ {
+		resp := mustCheck(t, client, checkRequest(host, map[string]string{"authorization": "Bearer x"}))
+		if got := resp.GetDeniedResponse().GetStatus().GetCode().String(); got != "Unauthorized" {
+			t.Fatalf("request %d: HTTP status = %s, want Unauthorized", i, got)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	n := 0
+	for _, l := range lines {
+		if strings.Contains(l, "token refused") {
+			n++
+			if !strings.Contains(l, `"reason"="malformed_token"`) || !strings.Contains(l, `"suppressed"=0`) {
+				t.Errorf("refusal line = %s", l)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("logged %d refusal lines for 5 refusals within the interval, want 1:\n%s", n, strings.Join(lines, "\n"))
+	}
+}

@@ -100,7 +100,7 @@ server backend the Holos Authenticator fronts.
 
 **Type:** `string`\
 **Required:** yes\
-**Description:** ValueClaim is the token claim the extra value is read from. A token missing this claim (or carrying it as JSON null) skips the entry (no header emitted); a present string is emitted verbatim, including an empty string; a present-but-non-string claim denies the request fail-closed. Required.
+**Description:** ValueClaim is the token claim the extra value is read from. A token missing this claim (or carrying it as JSON null) skips the entry (no header emitted); a present string is emitted verbatim, including an empty string; a present-but-non-string claim, or a string holding a control character such as CR or LF or invalid UTF-8, denies the request fail-closed, as it does for the username and UID claims. Required.
 
 ## `spec.impersonation.groups`
 
@@ -142,7 +142,7 @@ server backend the Holos Authenticator fronts.
 
 **Type:** `string`\
 **Required:** yes\
-**Description:** ValueClaim is the token claim the extra value is read from. A token missing this claim (or carrying it as JSON null) skips the entry (no header emitted); a present string is emitted verbatim, including an empty string; a present-but-non-string claim denies the request fail-closed. Required.
+**Description:** ValueClaim is the token claim the extra value is read from. A token missing this claim (or carrying it as JSON null) skips the entry (no header emitted); a present string is emitted verbatim, including an empty string; a present-but-non-string claim, or a string holding a control character such as CR or LF or invalid UTF-8, denies the request fail-closed, as it does for the username and UID claims. Required.
 
 ## `spec.oidc.groupsClaim`
 
