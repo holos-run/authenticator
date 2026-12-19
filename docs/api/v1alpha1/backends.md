@@ -94,13 +94,13 @@ server backend the Holos Authenticator fronts.
 
 **Type:** `string`\
 **Required:** yes\
-**Description:** Key is the extra key — the suffix of the emitted Impersonate-Extra-&lt;key&gt; impersonation header (e.g. "email" yields Impersonate-Extra-email). It must be a canonical extra key: a lowercase HTTP header field-name token (RFC 7230) with no '%'. The reconciler rejects a Key with other characters (uppercase or '%' included) so the emitted header round-trips to the same extra key after the API server lowercases and percent-unescapes the suffix. Keys are unique within a Backend (enforced by the listMapKey on Extra). Required.
+**Description:** Key is the extra key — the suffix of the emitted Impersonate-Extra-&lt;key&gt; impersonation header (e.g. "email" yields Impersonate-Extra-email). It must be a canonical extra key: a lowercase HTTP header field-name token (RFC 7230) with no '%', or a '/', as in a domain-qualified key such as "example.com/project", which the header carries as %2F (Impersonate-Extra-example.com%2Fproject). The reconciler rejects a Key with other characters (uppercase or '%' included) so the emitted header round-trips to the same extra key after the API server lowercases and percent-unescapes the suffix. Keys are unique within a Backend (enforced by the listMapKey on Extra). Required.
 
 ## `spec.impersonation.extra[].valueClaim`
 
 **Type:** `string`\
 **Required:** yes\
-**Description:** ValueClaim is the token claim the extra value is read from. A token missing this claim (or carrying it as JSON null) skips the entry (no header emitted); a present string is emitted verbatim, including an empty string; a present-but-non-string claim denies the request fail-closed. Required.
+**Description:** ValueClaim is the token claim the extra value is read from. A token missing this claim (or carrying it as JSON null) skips the entry (no header emitted); a present string is emitted verbatim, including an empty string; a present-but-non-string claim, or a string holding a control character such as CR or LF or invalid UTF-8, denies the request fail-closed, as it does for the username and UID claims. Required.
 
 ## `spec.impersonation.groups`
 
@@ -130,19 +130,19 @@ server backend the Holos Authenticator fronts.
 
 **Type:** `[]object`\
 **Required:** no\
-**Description:** Extra maps token claims to Kubernetes Impersonate-Extra-&lt;key&gt; impersonation headers, carrying additional claims (e.g. email, a tenant/org id) so downstream authorizers and audit tooling can key off them. Each entry names the extra key (the suffix of the emitted Impersonate-Extra-&lt;key&gt; header) and the claim to read its value from. It is emitted only in self mode. Delegated mode emits spec.impersonation.extra instead, and inbound Impersonate-Extra-* headers are denied fail-closed before mode selection. It is opt-in: an omitted or empty Extra emits no extra headers. An entry whose ValueClaim is absent (or JSON null) on a given token is skipped for that request (the extra is optional context, like a missing groups claim); an entry whose claim is present as a string is emitted verbatim (including an empty string); an entry whose claim is present but not a string denies the request fail-closed (a misconfiguration pointing at a list/object/number claim). Each entry's value is a single string in this phase — multi-valued extras are a deferred follow-up. The list is a map keyed by Key (listType=map / listMapKey=key), so the API server rejects duplicate keys at admission. Key must additionally be a canonical extra key — a lowercase HTTP header field-name token with no '%' (the reconciler validates it and rejects the spec, Accepted=False, otherwise) — because it is emitted verbatim as the Impersonate-Extra-&lt;key&gt; header suffix and the API server derives the extra-map key from that suffix by lowercasing and percent-unescaping it. Requiring the key be already-canonical keeps the case-sensitive listMapKey uniqueness aligned with the API server's lowercased keys and avoids a '%' decoding into a different key.
+**Description:** Extra maps token claims to Kubernetes Impersonate-Extra-&lt;key&gt; impersonation headers, carrying additional claims (e.g. email, a tenant/org id) so downstream authorizers and audit tooling can key off them. Each entry names the extra key (the suffix of the emitted Impersonate-Extra-&lt;key&gt; header) and the claim to read its value from. It is emitted only in self mode. Delegated mode emits spec.impersonation.extra instead, and inbound Impersonate-Extra-* headers are denied fail-closed before mode selection. It is opt-in: an omitted or empty Extra emits no extra headers. An entry whose ValueClaim is absent (or JSON null) on a given token is skipped for that request (the extra is optional context, like a missing groups claim); an entry whose claim is present as a string is emitted verbatim (including an empty string); an entry whose claim is present but not a string denies the request fail-closed (a misconfiguration pointing at a list/object/number claim). Each entry's value is a single string in this phase — multi-valued extras are a deferred follow-up. The list is a map keyed by Key (listType=map / listMapKey=key), so the API server rejects duplicate keys at admission. Key must additionally be a canonical extra key — a lowercase HTTP header field-name token with no '%', which may also hold '/' (the reconciler validates it and rejects the spec, Accepted=False, otherwise) — because it is emitted as the Impersonate-Extra-&lt;key&gt; header suffix, each '/' written as %2F, and the API server derives the extra-map key from that suffix by lowercasing and percent-unescaping it. Requiring the key be already-canonical keeps the case-sensitive listMapKey uniqueness aligned with the API server's lowercased keys and avoids a '%' decoding into a different key.
 
 ## `spec.oidc.extra[].key`
 
 **Type:** `string`\
 **Required:** yes\
-**Description:** Key is the extra key — the suffix of the emitted Impersonate-Extra-&lt;key&gt; impersonation header (e.g. "email" yields Impersonate-Extra-email). It must be a canonical extra key: a lowercase HTTP header field-name token (RFC 7230) with no '%'. The reconciler rejects a Key with other characters (uppercase or '%' included) so the emitted header round-trips to the same extra key after the API server lowercases and percent-unescapes the suffix. Keys are unique within a Backend (enforced by the listMapKey on Extra). Required.
+**Description:** Key is the extra key — the suffix of the emitted Impersonate-Extra-&lt;key&gt; impersonation header (e.g. "email" yields Impersonate-Extra-email). It must be a canonical extra key: a lowercase HTTP header field-name token (RFC 7230) with no '%', or a '/', as in a domain-qualified key such as "example.com/project", which the header carries as %2F (Impersonate-Extra-example.com%2Fproject). The reconciler rejects a Key with other characters (uppercase or '%' included) so the emitted header round-trips to the same extra key after the API server lowercases and percent-unescapes the suffix. Keys are unique within a Backend (enforced by the listMapKey on Extra). Required.
 
 ## `spec.oidc.extra[].valueClaim`
 
 **Type:** `string`\
 **Required:** yes\
-**Description:** ValueClaim is the token claim the extra value is read from. A token missing this claim (or carrying it as JSON null) skips the entry (no header emitted); a present string is emitted verbatim, including an empty string; a present-but-non-string claim denies the request fail-closed. Required.
+**Description:** ValueClaim is the token claim the extra value is read from. A token missing this claim (or carrying it as JSON null) skips the entry (no header emitted); a present string is emitted verbatim, including an empty string; a present-but-non-string claim, or a string holding a control character such as CR or LF or invalid UTF-8, denies the request fail-closed, as it does for the username and UID claims. Required.
 
 ## `spec.oidc.groupsClaim`
 
@@ -185,6 +185,24 @@ server backend the Holos Authenticator fronts.
 **Type:** `boolean`\
 **Required:** no\
 **Description:** RequireEmailVerified denies, fail-closed, every token whose `email_verified` claim is not the JSON boolean true. A token that omits the claim, carries false, or carries any other type, the string "true" included, is denied. Set it whenever UsernameClaim is "email": without it an identity provider that lets a user enter an address it has not verified lets that user claim another person's RBAC subject. The check applies to every token whatever UsernameClaim names. Defaults to false, which reads no `email_verified` claim.
+
+## `spec.oidc.requiredClaims`
+
+**Type:** `[]object`\
+**Required:** no\
+**Description:** RequiredClaims denies, fail-closed, every token that does not carry each named claim as a JSON string equal to one of the entry's values. A token that omits the claim, carries it as null, as another type, or as a string not in the list is denied with HTTP 401, and the authorizer logs which claim failed and why at the default log level. Use it when one issuer signs tokens for several purposes and this Backend must accept only some of them: a Backend that accepts delegated writes can require `holos_purpose` to be "contract-write" or "contract-delete", so a record signed for a first write is refused here, and a first-write Backend can require "first-write", which refuses the reverse. The check runs after the signature, issuer, audience and expiry checks and before any claim is mapped. The list is a map keyed by Claim, so a claim is named at most once; at most 16 claims may be required. Omitted or empty, the default, no claim is required beyond what the other fields read.
+
+## `spec.oidc.requiredClaims[].claim`
+
+**Type:** `string`\
+**Required:** yes\
+**Description:** Claim is the name of the top-level token claim to check, such as "holos_purpose". It is matched exactly, with case. Required.
+
+## `spec.oidc.requiredClaims[].values`
+
+**Type:** `[]string`\
+**Required:** yes\
+**Description:** Values lists the strings the claim may equal. Matching is exact string equality; there is no prefix, wildcard or case folding. It holds between 1 and 32 entries, each between 1 and 256 characters, with no duplicates. Required.
 
 ## `spec.oidc.uidClaim`
 

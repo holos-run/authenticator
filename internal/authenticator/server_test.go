@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -360,15 +361,35 @@ func TestOkResponseOmitsUIDAndExtraWhenUnset(t *testing.T) {
 	})
 }
 
+// TestExtraHeaderName asserts a '/' in an extra key is written as %2F in the
+// header name, which the API server percent-unescapes back to '/', and that a key
+// without one is emitted verbatim.
+func TestExtraHeaderName(t *testing.T) {
+	for key, want := range map[string]string{
+		"email":                          "Impersonate-Extra-email",
+		"delegated.holos.run/project":    "Impersonate-Extra-delegated.holos.run%2Fproject",
+		"delegated.holos.run/request-id": "Impersonate-Extra-delegated.holos.run%2Frequest-id",
+		"a/b/c":                          "Impersonate-Extra-a%2Fb%2Fc",
+	} {
+		if got := extraHeaderName(key); got != want {
+			t.Errorf("extraHeaderName(%q) = %q, want %q", key, got, want)
+		}
+		unescaped, err := url.PathUnescape(strings.TrimPrefix(strings.ToLower(extraHeaderName(key)), "impersonate-extra-"))
+		if err != nil || unescaped != key {
+			t.Errorf("the API server would read %q as %q (%v), want %q", extraHeaderName(key), unescaped, err, key)
+		}
+	}
+}
+
 // TestValidateExtraKey asserts the extra-key validation the reconciler uses: a
-// canonical (lowercase, no '%') HTTP header token passes, and an empty key, an
-// uppercase key, a key containing '%', or one with non-token characters (space,
-// slash, colon) is rejected — so the emitted Impersonate-Extra-<key> header
+// canonical (lowercase, no '%') HTTP header token passes, with '/' allowed for a
+// domain-qualified key, and an empty key, an uppercase key, a key containing '%',
+// or one with other non-token characters (space, colon) is rejected — so the emitted Impersonate-Extra-<key> header
 // round-trips to the same extra key after the API server lowercases and
 // percent-unescapes the suffix (and the case-sensitive listMapKey uniqueness stays
 // aligned with the API server's lowercased keys).
 func TestValidateExtraKey(t *testing.T) {
-	valid := []string{"email", "example.com-email", "tenant_id", "scopes.v1"}
+	valid := []string{"email", "example.com-email", "tenant_id", "scopes.v1", "example.com/email"}
 	for _, in := range valid {
 		t.Run("valid/"+in, func(t *testing.T) {
 			if err := ValidateExtraKey(in); err != nil {
@@ -381,7 +402,6 @@ func TestValidateExtraKey(t *testing.T) {
 		"uppercase": "Email",       // API server lowercases — would not round-trip
 		"percent":   "tenant%2fid", // API server percent-unescapes — would decode to a different key
 		"space":     "ex ample",
-		"slash":     "example.com/email",
 		"colon":     "ex:ample",
 	}
 	for name, in := range invalid {

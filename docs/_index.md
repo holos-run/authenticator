@@ -39,7 +39,9 @@ gh attestation verify oci://ghcr.io/holos-run/holos-authenticator:vX.Y.Z --repo 
    `spec.host` equals the request's Host. An unknown Host is denied.
 3. The authorizer validates the token as an OIDC ID token against the
    Backend's issuer and client ID. With `spec.oidc.requireEmailVerified` it
-   also denies a token whose `email_verified` claim is not `true`.
+   also denies a token whose `email_verified` claim is not `true`, and it
+   denies a token that does not carry each claim of `spec.oidc.requiredClaims`
+   as one of the values listed for it.
 4. It reads the user name from the claim `spec.oidc.usernameClaim` names and
    maps the token's claims to groups. By default it takes the claim that
    `spec.oidc.groupsClaim` names. A CEL expression in
@@ -53,7 +55,8 @@ gh attestation verify oci://ghcr.io/holos-run/holos-authenticator:vX.Y.Z --repo 
    into one header, `x-impersonate-groups` by default, and an `Authorization`
    header with the Backend's privileged credential. It also sets
    `Impersonate-Uid` when `spec.oidc.uidClaim` is set, and an
-   `Impersonate-Extra-<key>` header for each key of `spec.oidc.extra`.
+   `Impersonate-Extra-<key>` header for each key of `spec.oidc.extra`, with a
+   `/` in the key written as `%2F`, which the API server decodes.
 6. A Lua filter in Envoy splits the groups header into one `Impersonate-Group`
    header per group, and Envoy forwards the request to the API server.
 
@@ -62,6 +65,15 @@ credential or an internal error is a Denied response, never OK. A request
 that already carries an `Impersonate-*` header is denied, unless the Backend
 opts into delegated impersonation. An inbound `Impersonate-Extra-*` header,
 or an inbound groups header, is always denied.
+
+A refused token is the same 401 whatever the cause, so the authorizer logs
+each one at the default level, `denying request: token refused`, with the
+host, a short `reason` such as `token_expired`, `wrong_audience`,
+`bad_signature` or `required_claim`, and the error that explains it. It
+never logs the token. It logs at most one such line per host each 5
+seconds, and the next line's `suppressed` counts the refusals it left out.
+A username, UID or extra claim that holds a control character, such as CR
+or LF, is refused, since each becomes a header value.
 
 ## Custom resources
 
@@ -124,6 +136,11 @@ the users and groups your Backends forward.
 `spec.groupsHeaderSeparator` is the character that joins the groups, `|` by
 default. The Lua filter must split on the same character. The manager's
 `--impersonate-groups-header` flag names the groups header.
+
+When one issuer signs tokens for several purposes, give each Backend
+`spec.oidc.requiredClaims` naming the purposes it accepts, so a token signed
+for one Backend is refused at another. Each entry names a top-level claim and
+the strings it may equal.
 
 `spec.impersonation` turns on delegated impersonation, `kubectl --as`
 passthrough, for actors in the groups it lists. Leave it unset to keep
