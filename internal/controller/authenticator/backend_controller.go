@@ -387,6 +387,7 @@ func (r *BackendReconciler) reconcileNormal(ctx context.Context, logger logr.Log
 		RequirePrefix:        backend.Spec.RequirePrefix,
 		UIDClaim:             backend.Spec.OIDC.UIDClaim,
 		Extra:                backend.Spec.OIDC.Extra,
+		RequiredClaims:       backend.Spec.OIDC.RequiredClaims,
 		ImpersonationExtra:   impersonationExtra,
 		Filter:               filter,
 	})

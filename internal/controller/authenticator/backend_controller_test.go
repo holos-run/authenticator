@@ -296,7 +296,7 @@ func TestReconcileInvalidExtraKeyRejects(t *testing.T) {
 
 	r, store, _ := newReconciler(discoverOK)
 	b := makeBackend(ns, "backend-bad-extra", "api-bad-extra.example.test")
-	b.Spec.OIDC.Extra = []authenticatorv1alpha1.ExtraMapping{{Key: "example.com/email", ValueClaim: "email"}}
+	b.Spec.OIDC.Extra = []authenticatorv1alpha1.ExtraMapping{{Key: "example.com:email", ValueClaim: "email"}}
 	key := createBackend(ctx, t, b)
 
 	res, err := reconcile(ctx, r, key)
@@ -1700,5 +1700,93 @@ func TestValidateRequirePrefix(t *testing.T) {
 				t.Errorf("validateRequirePrefix error = %v, want error %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestBackendRequiredClaimsCRD asserts the CRD admits spec.oidc.requiredClaims
+// and refuses a claim named twice, an empty value list and a duplicate value.
+func TestBackendRequiredClaimsCRD(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	bad := map[string][]authenticatorv1alpha1.RequiredClaim{
+		"dup-claim": {
+			{Claim: "holos_purpose", Values: []string{"a"}},
+			{Claim: "holos_purpose", Values: []string{"b"}},
+		},
+		"no-values":  {{Claim: "holos_purpose"}},
+		"dup-value":  {{Claim: "holos_purpose", Values: []string{"a", "a"}}},
+		"empty-name": {{Claim: "", Values: []string{"a"}}},
+	}
+	for name, rules := range bad {
+		b := makeBackend(ns, "required-"+name, "api-required-"+name+".example.test")
+		b.Spec.OIDC.RequiredClaims = rules
+		if err := shared.k8sClient.Create(ctx, b); err == nil {
+			_ = shared.k8sClient.Delete(context.Background(), b)
+			t.Errorf("Create accepted spec.oidc.requiredClaims %s: %+v", name, rules)
+		}
+	}
+
+	ok := makeBackend(ns, "required-ok", "api-required-ok.example.test")
+	ok.Spec.OIDC.RequiredClaims = []authenticatorv1alpha1.RequiredClaim{
+		{Claim: "holos_purpose", Values: []string{"contract-write", "contract-delete"}},
+	}
+	key := createBackend(ctx, t, ok)
+	got := getBackend(ctx, t, key)
+	if !reflect.DeepEqual(got.Spec.OIDC.RequiredClaims, ok.Spec.OIDC.RequiredClaims) {
+		t.Errorf("requiredClaims = %+v after round-trip, want %+v", got.Spec.OIDC.RequiredClaims, ok.Spec.OIDC.RequiredClaims)
+	}
+}
+
+// TestReconcileRequiredClaimsApplied asserts the reconciler hands
+// spec.oidc.requiredClaims and a domain-qualified extra key to the
+// Authenticator it stores: a token of an accepted purpose authenticates with
+// the extra, and a token of another purpose is refused with its reason.
+func TestReconcileRequiredClaimsApplied(t *testing.T) {
+	ctx := context.Background()
+	ns := makeNamespace(ctx, t)
+
+	verifier := &claimsVerifier{claims: map[string]any{
+		"email":          "alice@example.com",
+		"email_verified": true,
+		"holos_purpose":  "contract-write",
+		"holos_project":  "checkout",
+	}}
+	discover := func(context.Context, string, string, []byte) (authenticator.TokenVerifier, error) {
+		return verifier, nil
+	}
+	r, store, _ := newReconciler(discover)
+
+	b := makeBackend(ns, "backend-required", "api-required.example.test")
+	b.Spec.OIDC.UsernameClaim = "email"
+	b.Spec.OIDC.RequireEmailVerified = true
+	b.Spec.OIDC.RequiredClaims = []authenticatorv1alpha1.RequiredClaim{
+		{Claim: "holos_purpose", Values: []string{"contract-write", "contract-delete"}},
+	}
+	b.Spec.OIDC.Extra = []authenticatorv1alpha1.ExtraMapping{{Key: "delegated.holos.run/project", ValueClaim: "holos_project"}}
+	key := createBackend(ctx, t, b)
+
+	if _, err := reconcile(ctx, r, key); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if status := condStatus(getBackend(ctx, t, key), ConditionReady); status != metav1.ConditionTrue {
+		t.Fatalf("Ready = %q, want True", status)
+	}
+	entry, ok := store.Get("api-required.example.test")
+	if !ok {
+		t.Fatalf("store missing entry for host api-required.example.test")
+	}
+	id, err := entry.Authenticator.Authenticate(ctx, "raw-token")
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	if got := id.Extra["delegated.holos.run/project"]; got != "checkout" {
+		t.Errorf("extra delegated.holos.run/project = %q, want checkout", got)
+	}
+
+	verifier.claims["holos_purpose"] = "first-write"
+	_, err = entry.Authenticator.Authenticate(ctx, "raw-token")
+	if got := authenticator.RefusalReason(err); err == nil || got != authenticator.ReasonRequiredClaim {
+		t.Errorf("Authenticate with another purpose = %v (reason %q), want a %q refusal", err, got, authenticator.ReasonRequiredClaim)
 	}
 }

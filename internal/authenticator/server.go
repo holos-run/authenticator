@@ -250,28 +250,31 @@ func ValidateGroupsSeparator(sep string) error {
 	return nil
 }
 
-// ValidateExtraKey reports whether key is usable as the suffix of an
-// Impersonate-Extra-<key> impersonation header. The authorizer emits the key
-// verbatim, but the Kubernetes API server derives the extra-map key from the header
-// name by **lowercasing and percent-unescaping** it, so the key must be canonical —
-// already lowercase and free of '%' — for the emitted header to round-trip to the
-// extra key the operator wrote. Specifically it must be a non-empty string of HTTP
-// header field-name token characters (RFC 7230) restricted to lowercase: ASCII
-// lowercase letters, digits, and the token punctuation `!#$&'*+-.^_`+"`"+`|~`
-// (the RFC 7230 set minus '%'). This keeps the CRD's case-sensitive listMapKey
-// uniqueness aligned with the API server's lowercased keys (so `Email` and `email`
-// cannot both be admitted to collide) and prevents a '%' from percent-decoding into
-// a different key (e.g. `tenant%2fid` → `tenant/id`). The BackendReconciler
-// validates every spec.oidc.extra[].key with this and rejects the Backend
-// (Accepted=False) on failure, mirroring how ValidateGroupsHeader guards the
-// --impersonate-groups-header flag.
+// ValidateExtraKey reports whether key is usable as an impersonation extra key,
+// the suffix of an Impersonate-Extra-<key> header. The Kubernetes API server
+// derives the extra-map key from the header name by **lowercasing and
+// percent-unescaping** it, so the key must be canonical — already lowercase and
+// free of '%' — for the emitted header to round-trip to the extra key the operator
+// wrote. Specifically it must be a non-empty string of HTTP header field-name token
+// characters (RFC 7230) restricted to lowercase: ASCII lowercase letters, digits,
+// and the token punctuation `!#$&'*+-.^_`+"`"+`|~` (the RFC 7230 set minus '%'),
+// plus '/', which a header name cannot carry: extraHeaderName writes it as %2F,
+// which the API server decodes back to '/', so a domain-qualified key such as
+// example.com/project round-trips, as client-go's --as-user-extra does. This
+// keeps the CRD's case-sensitive listMapKey uniqueness aligned with the API
+// server's lowercased keys (so `Email` and `email` cannot both be admitted to
+// collide) and prevents a '%' from percent-decoding into a different key (e.g.
+// `tenant%2fid` → `tenant/id`, which `tenant/id` itself is written as). The
+// BackendReconciler validates every spec.oidc.extra[].key with this and rejects
+// the Backend (Accepted=False) on failure, mirroring how ValidateGroupsHeader
+// guards the --impersonate-groups-header flag.
 func ValidateExtraKey(key string) error {
 	if key == "" {
 		return fmt.Errorf("extra key must not be empty")
 	}
 	for _, r := range key {
 		if !isExtraKeyChar(r) {
-			return fmt.Errorf("extra key %q contains an invalid character %q (keys must be lowercase HTTP header tokens without %%)", key, r)
+			return fmt.Errorf("extra key %q contains an invalid character %q (keys must be lowercase HTTP header tokens or '/', without %%)", key, r)
 		}
 	}
 	return nil
@@ -279,7 +282,7 @@ func ValidateExtraKey(key string) error {
 
 // isExtraKeyChar reports whether r is a valid character in a canonical extra key:
 // an HTTP header field-name token character (RFC 7230) restricted to lowercase and
-// excluding '%'. Uppercase letters are rejected because the API server lowercases
+// excluding '%', or '/', which extraHeaderName percent-encodes. Uppercase letters are rejected because the API server lowercases
 // the key (so an uppercase key would never round-trip to itself), and '%' is
 // rejected because the API server percent-unescapes the key (so a '%' would decode
 // into a different key). See ValidateExtraKey.
@@ -287,11 +290,19 @@ func isExtraKeyChar(r rune) bool {
 	switch {
 	case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 		return true
-	case strings.ContainsRune("!#$&'*+-.^_`|~", r): // RFC 7230 token punctuation minus '%'
+	case strings.ContainsRune("!#$&'*+-.^_`|~/", r): // RFC 7230 token punctuation minus '%', plus '/'
 		return true
 	default:
 		return false
 	}
+}
+
+// extraHeaderName returns the Impersonate-Extra-<key> header name for a
+// canonical extra key (ValidateExtraKey), with each '/' written as %2F, the one
+// character a canonical key may hold that a header name cannot. The API server
+// percent-unescapes the suffix, so the extra arrives as key.
+func extraHeaderName(key string) string {
+	return headerImpersonateExtraPrefix + strings.ReplaceAll(key, "/", "%2F")
 }
 
 // isHeaderTokenChar reports whether r is a valid HTTP header field-name character
@@ -426,7 +437,12 @@ func (s *CheckServer) Check(ctx context.Context, req *authv3.CheckRequest) (resp
 	// groups gate the impersonation authz below.
 	identity, err := entry.Authenticator.Authenticate(ctx, token)
 	if err != nil {
-		s.log.V(1).Info("denying request with invalid token", "host", host, "error", err.Error())
+		// Logged at the default level: every refusal is the same 401 to the
+		// caller, so this line is the only place an operator can read why a
+		// token was refused. It names the reason and the verifier's own
+		// explanation, never the token.
+		s.log.Info("denying request: token refused",
+			"host", host, "reason", RefusalReason(err), "error", err.Error())
 		return deniedResponse(typev3.StatusCode_Unauthorized, "invalid token", nil), nil
 	}
 
@@ -926,7 +942,7 @@ func okResponseFromHeaders(headers []*corev3.HeaderValueOption, removeHeaders []
 // iteration order. It returns the extended slice; an empty extra appends nothing.
 func appendExtraHeaders(headers []*corev3.HeaderValueOption, extra map[string]string) []*corev3.HeaderValueOption {
 	for _, key := range sortedExtraKeys(extra) {
-		headers = append(headers, overwriteHeader(headerImpersonateExtraPrefix+key, extra[key]))
+		headers = append(headers, overwriteHeader(extraHeaderName(key), extra[key]))
 	}
 	return headers
 }

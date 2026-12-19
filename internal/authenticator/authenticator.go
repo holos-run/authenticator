@@ -3,6 +3,7 @@ package authenticator
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	authenticatorv1alpha1 "go.holos.run/authenticator/api/authenticator/v1alpha1"
@@ -82,6 +83,9 @@ type Options struct {
 	UIDClaim string
 	// Extra is the set of claim to extra-key mappings (spec.oidc.extra).
 	Extra []authenticatorv1alpha1.ExtraMapping
+	// RequiredClaims denies a token that does not carry each named claim as a
+	// string equal to one of its values (spec.oidc.requiredClaims).
+	RequiredClaims []authenticatorv1alpha1.RequiredClaim
 	// ImpersonationExtra is the set of claim to extra-key mappings describing
 	// the actor in delegated impersonation (spec.impersonation.extra).
 	ImpersonationExtra []authenticatorv1alpha1.ExtraMapping
@@ -144,18 +148,22 @@ func (a *Authenticator) RequirePrefix() bool {
 func (a *Authenticator) Authenticate(ctx context.Context, rawToken string) (*Identity, error) {
 	verified, err := a.verifier.Verify(ctx, rawToken)
 	if err != nil {
-		return nil, err
+		return nil, refuse(verifyRefusalReason(err), err)
 	}
 
 	if a.opts.RequireEmailVerified {
 		if err := emailVerified(verified.Claims); err != nil {
-			return nil, err
+			return nil, refuse(ReasonEmailNotVerified, err)
 		}
+	}
+
+	if err := requiredClaims(verified.Claims, a.opts.RequiredClaims); err != nil {
+		return nil, refuse(ReasonRequiredClaim, err)
 	}
 
 	username, err := stringClaim(verified.Claims, a.opts.UsernameClaim)
 	if err != nil {
-		return nil, err
+		return nil, refuse(ReasonUsernameClaim, err)
 	}
 	if a.opts.LowercaseUsername {
 		username = strings.ToLower(username)
@@ -164,7 +172,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, rawToken string) (*Ide
 
 	groups, err := a.mapper.Groups(verified.Claims)
 	if err != nil {
-		return nil, fmt.Errorf("mapping token claims to groups: %w", err)
+		return nil, refuse(ReasonGroupMapping, fmt.Errorf("mapping token claims to groups: %w", err))
 	}
 	for i, g := range groups {
 		if a.opts.LowercaseGroups {
@@ -184,7 +192,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, rawToken string) (*Ide
 	// the request rather than being dropped.
 	if a.opts.RequirePrefix {
 		if err := requirePrefix(username, groups, a.opts.UsernamePrefix, a.opts.GroupsPrefix); err != nil {
-			return nil, err
+			return nil, refuse(ReasonPrefixRequired, err)
 		}
 	}
 
@@ -196,7 +204,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, rawToken string) (*Ide
 	if a.opts.UIDClaim != "" {
 		uid, err := stringClaim(verified.Claims, a.opts.UIDClaim)
 		if err != nil {
-			return nil, fmt.Errorf("reading uid claim: %w", err)
+			return nil, refuse(ReasonUIDClaim, fmt.Errorf("reading uid claim: %w", err))
 		}
 		identity.UID = uid
 	}
@@ -204,9 +212,29 @@ func (a *Authenticator) Authenticate(ctx context.Context, rawToken string) (*Ide
 	// Extra fields are optional context: a claim absent from this token is skipped,
 	// but a claim present as a non-string is a misconfiguration and fails closed.
 	if identity.Extra, err = resolveExtra(verified.Claims, a.opts.Extra, "extra"); err != nil {
-		return nil, err
+		return nil, refuse(ReasonExtraClaim, err)
 	}
 	return identity, nil
+}
+
+// requiredClaims returns nil only when every rule's claim is present as a
+// string equal to one of the rule's values. The error names the claim, what
+// the token carried and what was allowed, so the refusal reads in the log.
+func requiredClaims(claims map[string]any, rules []authenticatorv1alpha1.RequiredClaim) error {
+	for _, rule := range rules {
+		raw, ok := claims[rule.Claim]
+		if !ok || raw == nil {
+			return fmt.Errorf("token is missing the required %q claim (allowed: %q)", rule.Claim, rule.Values)
+		}
+		value, ok := raw.(string)
+		if !ok {
+			return fmt.Errorf("token claim %q is not a string (got %T)", rule.Claim, raw)
+		}
+		if !slices.Contains(rule.Values, value) {
+			return fmt.Errorf("token claim %q is %q, which this backend does not accept (allowed: %q)", rule.Claim, value, rule.Values)
+		}
+	}
+	return nil
 }
 
 // emailVerified returns nil only when claims carries email_verified as the JSON

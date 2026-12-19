@@ -209,10 +209,11 @@ type OIDCConfig struct {
 	//
 	// The list is a map keyed by Key (listType=map / listMapKey=key), so the API
 	// server rejects duplicate keys at admission. Key must additionally be a
-	// canonical extra key — a lowercase HTTP header field-name token with no '%' (the
-	// reconciler validates it and rejects the spec, Accepted=False, otherwise) —
-	// because it is emitted verbatim as the Impersonate-Extra-<key> header suffix and
-	// the API server derives the extra-map key from that suffix by lowercasing and
+	// canonical extra key — a lowercase HTTP header field-name token with no '%',
+	// which may also hold '/' (the reconciler validates it and rejects the spec,
+	// Accepted=False, otherwise) — because it is emitted as the
+	// Impersonate-Extra-<key> header suffix, each '/' written as %2F, and the API
+	// server derives the extra-map key from that suffix by lowercasing and
 	// percent-unescaping it. Requiring the key be already-canonical keeps the
 	// case-sensitive listMapKey uniqueness aligned with the API server's lowercased
 	// keys and avoids a '%' decoding into a different key.
@@ -221,6 +222,53 @@ type OIDCConfig struct {
 	// +listType=map
 	// +listMapKey=key
 	Extra []ExtraMapping `json:"extra,omitempty"`
+
+	// RequiredClaims denies, fail-closed, every token that does not carry each
+	// named claim as a JSON string equal to one of the entry's values. A token
+	// that omits the claim, carries it as null, as another type, or as a string
+	// not in the list is denied with HTTP 401, and the authorizer logs which
+	// claim failed and why at the default log level.
+	//
+	// Use it when one issuer signs tokens for several purposes and this Backend
+	// must accept only some of them: a Backend that accepts delegated writes can
+	// require `holos_purpose` to be "contract-write" or "contract-delete", so a
+	// record signed for a first write is refused here, and a first-write Backend
+	// can require "first-write", which refuses the reverse. The check runs after
+	// the signature, issuer, audience and expiry checks and before any claim is
+	// mapped.
+	//
+	// The list is a map keyed by Claim, so a claim is named at most once; at
+	// most 16 claims may be required. Omitted or empty, the default, no claim is
+	// required beyond what the other fields read.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=claim
+	// +kubebuilder:validation:MaxItems=16
+	RequiredClaims []RequiredClaim `json:"requiredClaims,omitempty"`
+}
+
+// RequiredClaim names one top-level token claim that must be present as a JSON
+// string equal to one of Values.
+type RequiredClaim struct {
+	// Claim is the name of the top-level token claim to check, such as
+	// "holos_purpose". It is matched exactly, with case. Required.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Claim string `json:"claim"`
+
+	// Values lists the strings the claim may equal. Matching is exact string
+	// equality; there is no prefix, wildcard or case folding. It holds between 1
+	// and 32 entries, each between 1 and 256 characters, with no duplicates.
+	// Required.
+	//
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=256
+	Values []string `json:"values"`
 }
 
 // ExtraMapping maps a single token claim to a Kubernetes Impersonate-Extra-<key>
@@ -230,9 +278,12 @@ type ExtraMapping struct {
 	// Key is the extra key — the suffix of the emitted Impersonate-Extra-<key>
 	// impersonation header (e.g. "email" yields Impersonate-Extra-email). It must be
 	// a canonical extra key: a lowercase HTTP header field-name token (RFC 7230) with
-	// no '%'. The reconciler rejects a Key with other characters (uppercase or '%'
-	// included) so the emitted header round-trips to the same extra key after the API
-	// server lowercases and percent-unescapes the suffix. Keys are unique within a
+	// no '%', or a '/', as in a domain-qualified key such as
+	// "example.com/project", which the header carries as %2F
+	// (Impersonate-Extra-example.com%2Fproject). The reconciler rejects a Key with
+	// other characters (uppercase or '%' included) so the emitted header round-trips
+	// to the same extra key after the API server lowercases and percent-unescapes
+	// the suffix. Keys are unique within a
 	// Backend (enforced by the listMapKey on Extra). Required.
 	//
 	// +kubebuilder:validation:MinLength=1
