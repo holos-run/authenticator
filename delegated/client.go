@@ -219,7 +219,7 @@ func (cl *Client) Present(ctx context.Context, record string, instance map[strin
 	if err != nil {
 		return cl.answer(c, delegationv1.Answer_STATE_FAILED, delegationv1.Answer_REASON_CLUSTER_UNAVAILABLE, "the Backend did not answer: "+err.Error())
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	state, reason, msg := outcome(c.Purpose, resp.StatusCode, b)
 	return cl.answer(c, state, reason, msg)

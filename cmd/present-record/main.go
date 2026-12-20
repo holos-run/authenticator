@@ -45,7 +45,7 @@ func (k *kinds) String() string { return fmt.Sprint(*k) }
 // /v1/ConfigMap/configmaps.
 func (k *kinds) Set(v string) error {
 	p := strings.Split(v, "/")
-	if len(p) != 4 && !(len(p) == 5 && p[4] == "cluster") {
+	if len(p) != 4 && (len(p) != 5 || p[4] != "cluster") {
 		return fmt.Errorf("%q is not group/version/Kind/resource[/cluster]", v)
 	}
 	*k = append(*k, delegated.Kind{Group: p[0], Version: p[1], Kind: p[2], Resource: p[3], Namespaced: len(p) == 4})

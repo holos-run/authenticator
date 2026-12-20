@@ -59,7 +59,7 @@ func TestAgainstAPIServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode
 	}
 	for _, o := range []struct {
@@ -163,7 +163,7 @@ func TestAgainstAPIServer(t *testing.T) {
 		} `json:"metadata"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&got)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if got.Metadata.Annotations[RequestIDAnnotation] != testRequestID || len(got.Metadata.ManagedFields) == 0 || got.Metadata.ManagedFields[0].Manager != DefaultFieldManager {
 		t.Fatalf("the object written: %+v", got.Metadata)
 	}
