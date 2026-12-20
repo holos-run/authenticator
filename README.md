@@ -92,6 +92,13 @@ refused as `NAME_RESERVED` otherwise.
 `cmd/present-record` is a stand-in caller for the milestones: it presents
 one record from a file and prints the answer.
 
+`ListUserBindings` (and `UserBindings`, its pure form) lists every
+ClusterRoleBinding and RoleBinding that binds a role directly to a person,
+a `User` subject named `oidc:<email>`, for the broker to report. Holos does
+not support such a binding: a role bound to a user still applies when the
+user is impersonated, so it escapes the limit the delegated write's group
+puts on it. Bind roles to groups, never to a subject or an email.
+
 ## Install
 
 The CRD and the manager are kustomize bases:
