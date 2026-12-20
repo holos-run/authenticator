@@ -97,6 +97,14 @@ type Config struct {
 	Timeout time.Duration
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// RootOwners, when set, reads the owners of the ProjectRoot of a name,
+	// with the broker's own account, which may read roots. A first write
+	// that meets a root of its name already counts as done only when the
+	// root's first owner is the record's person, the replay of the same
+	// first write; a root of the name made for another is refused as
+	// NAME_RESERVED. Nil counts every root that exists as done, as the
+	// first-write account may read no root.
+	RootOwners func(ctx context.Context, name string) ([]string, error)
 }
 
 // Client presents records. It is safe for concurrent use: one Client, one
@@ -222,6 +230,16 @@ func (cl *Client) Present(ctx context.Context, record string, instance map[strin
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	state, reason, msg := outcome(c.Purpose, resp.StatusCode, b)
+	if c.Purpose == delegation.PurposeFirstWrite && resp.StatusCode == http.StatusConflict && state == delegationv1.Answer_STATE_APPLIED && cl.c.RootOwners != nil {
+		owners, err := cl.c.RootOwners(ctx, c.Name)
+		switch {
+		case err != nil:
+			return cl.answer(c, delegationv1.Answer_STATE_FAILED, delegationv1.Answer_REASON_CLUSTER_UNAVAILABLE, "the root exists, and reading its owners failed: "+err.Error())
+		case len(owners) == 0 || owners[0] != c.Email:
+			return cl.answer(c, delegationv1.Answer_STATE_REFUSED, delegationv1.Answer_REASON_NAME_RESERVED, "a root named "+c.Name+" exists for another first owner")
+		}
+		msg = "the root exists already, for the same first owner"
+	}
 	return cl.answer(c, state, reason, msg)
 }
 
