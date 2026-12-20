@@ -11,10 +11,12 @@ import (
 )
 
 // UserBinding is a binding of a role directly to a person: a subject of
-// kind User whose name is a person's, oidc:<email>. Holos does not support
-// one. A role bound to a user still applies when the user is impersonated,
-// and so escapes the limit the impersonation's group puts on a delegated
-// write: bind roles to groups, never to a subject or an email.
+// kind User whose name is a person's, oidc:<email>. Kubernetes RBAC allows
+// one, and nothing here refuses it. It is reported because a role bound to
+// a user still applies when the user is impersonated, so it applies to
+// every delegated write made as them, in every project, beyond the one
+// project the write's group is for. Roles bound to groups keep a delegated
+// write within its project.
 type UserBinding struct {
 	// Kind is ClusterRoleBinding or RoleBinding.
 	Kind string
@@ -67,7 +69,8 @@ func UserBindings(clusterBindings []rbacv1.ClusterRoleBinding, bindings []rbacv1
 
 // ListUserBindings lists every ClusterRoleBinding and every RoleBinding of
 // the cluster and returns those UserBindings finds, for the broker to
-// report. It needs list on both kinds across the cluster.
+// report. It only reads: it refuses nothing. It needs list on both kinds
+// across the cluster.
 func ListUserBindings(ctx context.Context, cs kubernetes.Interface, userPrefix string) ([]UserBinding, error) {
 	crbs, err := cs.RbacV1().ClusterRoleBindings().List(ctx, metav1.ListOptions{})
 	if err != nil {
