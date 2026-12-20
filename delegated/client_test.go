@@ -436,3 +436,28 @@ func TestNew(t *testing.T) {
 		}
 	}
 }
+
+// TestFirstWriteReplay checks that a first write that meets a root of its
+// name counts as done only for the same first owner, when the client can
+// read roots.
+func TestFirstWriteReplay(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	var owners []string
+	var readErr error
+	f.client.c.RootOwners = func(_ context.Context, name string) ([]string, error) {
+		if name != "alpha" {
+			t.Errorf("read the owners of root %q", name)
+		}
+		return owners, readErr
+	}
+	first := sign(t, claims(delegation.PurposeFirstWrite, f.console.srv.URL, f.now), f.key)
+	f.first.answer(409, `{"code":409,"reason":"AlreadyExists","message":"exists"}`)
+
+	owners = []string{"owner@example.com", "second@example.com"}
+	wantAnswer(t, f.client.Present(ctx, first, root()), delegationv1.Answer_STATE_APPLIED, delegationv1.Answer_REASON_UNSPECIFIED)
+	owners = []string{"someone@example.com", "owner@example.com"}
+	wantAnswer(t, f.client.Present(ctx, first, root()), delegationv1.Answer_STATE_REFUSED, delegationv1.Answer_REASON_NAME_RESERVED)
+	owners, readErr = nil, io.ErrUnexpectedEOF
+	wantAnswer(t, f.client.Present(ctx, first, root()), delegationv1.Answer_STATE_FAILED, delegationv1.Answer_REASON_CLUSTER_UNAVAILABLE)
+}

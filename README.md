@@ -84,7 +84,10 @@ its contract instance, it:
 One client keeps one transport and one rate limiter for every record. It
 holds no Kubernetes credential and no impersonate right. A replayed write,
 a delete of an object already gone, and a first write of a root that exists
-are answered as applied.
+are answered as applied. With `Config.RootOwners`, which reads roots with
+the broker's own account, a first write that meets an existing root counts
+as done only when the root's first owner is the record's person, and is
+refused as `NAME_RESERVED` otherwise.
 
 `cmd/present-record` is a stand-in caller for the milestones: it presents
 one record from a file and prints the answer.
