@@ -61,6 +61,34 @@ The authorizer never creates the Secret: whatever installs it provides it.
 Every failure is fail-closed: an unknown Host, a missing or invalid token, an
 unreadable credential or an internal error is a Denied response, never OK.
 
+## Presenting a delegation record
+
+Package `go.holos.run/authenticator/delegated` is the client the platform
+broker presents a console-signed delegation record with. Given a record and
+its contract instance, it:
+
+- verifies the record against the console's key set, found by OIDC
+  discovery from the issuer, and checks that the instance is the object the
+  record names, before it sends anything;
+- sends the record as the bearer token to the Backend of its purpose: a
+  server-side apply with the field manager `holos-broker` for a contract
+  write, a create of the `ProjectRoot` at the first-write Backend for a
+  first write, and a delete for a contract delete;
+- builds every path from the record and the kinds it is told of, and never
+  runs discovery, which an impersonated person may not do;
+- stamps the request id on a contract write's object as the annotation
+  `delegated.holos.run/request-id`;
+- returns the broker's answer, telling the authenticator's 401, the API
+  server's 403 and an admission refusal apart.
+
+One client keeps one transport and one rate limiter for every record. It
+holds no Kubernetes credential and no impersonate right. A replayed write,
+a delete of an object already gone, and a first write of a root that exists
+are answered as applied.
+
+`cmd/present-record` is a stand-in caller for the milestones: it presents
+one record from a file and prints the answer.
+
 ## Install
 
 The CRD and the manager are kustomize bases:

@@ -324,7 +324,7 @@ func (k *hardenedKeySet) verifyOnce(rawToken string) (payload []byte, refreshabl
 	keys := k.keys
 	k.mu.RUnlock()
 
-	jws, err := jose.ParseSigned(rawToken, verifiableSigAlgs)
+	jws, err := jose.ParseSignedCompact(rawToken, verifiableSigAlgs)
 	if err != nil {
 		return nil, false, fmt.Errorf("parsing token: %w", err)
 	}
