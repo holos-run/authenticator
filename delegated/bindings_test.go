@@ -25,7 +25,7 @@ func TestUserBindings(t *testing.T) {
 		}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "to-system"}, RoleRef: ref, Subjects: []rbacv1.Subject{
 			{Kind: rbacv1.UserKind, Name: "system:kube-scheduler"},
-			{Kind: rbacv1.ServiceAccountKind, Name: "broker", Namespace: "holos-broker"},
+			{Kind: rbacv1.ServiceAccountKind, Name: "holos-broker", Namespace: "holos-system"},
 		}},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "editor", Namespace: "alpha"}, RoleRef: ref, Subjects: []rbacv1.Subject{
 			{Kind: rbacv1.UserKind, Name: "oidc:someone@example.com"},
